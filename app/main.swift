@@ -17,7 +17,10 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private let pluginLabel = Design.label("Plugin mode", size: 12)
     private let thirdPartyLabel = Design.label("Third-party mode", size: 12)
     private let gatewayDot = StatusDot()
+    private let routerToggleButton = NSButton(title: "Start Router", target: nil, action: nil)
     private var quitRequested = false
+    private var applicationTerminating = false
+    private var routerTransitionInProgress = false
     private let gatewayLabel = NSTextField(labelWithString: "Router is starting")
     private var server: Process?
     private var currentMode = -1
@@ -55,6 +58,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        applicationTerminating = true
         if let server, server.isRunning { server.terminate() }
         guard let process = configuredProcess("ollama") else { return }
         process.arguments?.append("quit")
@@ -84,24 +88,65 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     }
 
     private func startServer() {
-        guard let process = configuredProcess("serve") else { setStatus("Router not found", detail: "router.py is missing from the app bundle."); return }
+        routerTransitionInProgress = true
+        updateRouterToggle()
+        guard let process = configuredProcess("serve") else {
+            routerTransitionInProgress = false
+            showGateway("Router not found: router.py is missing from the app bundle.", .systemRed)
+            updateRouterToggle()
+            return
+        }
         server = process
-        process.terminationHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.showGateway("Router stopped. Quit and reopen the app.", .systemRed) }
+        process.terminationHandler = { [weak self, weak process] _ in
+            DispatchQueue.main.async {
+                guard let self, let process, !self.applicationTerminating, self.server === process else { return }
+                self.server = nil
+                self.routerTransitionInProgress = false
+                self.showGateway("Router stopped.", .secondaryLabelColor)
+                self.updateRouterToggle()
+            }
         }
         do {
             try process.run()
             showGateway("Router is starting", .systemOrange)
+            routerTransitionInProgress = false
+            updateRouterToggle()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.refreshGatewayStatus() }
-        } catch { showGateway("Router did not start: \(error.localizedDescription)", .systemRed) }
+        } catch {
+            server = nil
+            routerTransitionInProgress = false
+            showGateway("Router did not start: \(error.localizedDescription)", .systemRed)
+            updateRouterToggle()
+        }
+    }
+
+    @objc private func toggleRouter(_ sender: Any?) {
+        guard !routerTransitionInProgress else { return }
+        guard let server, server.isRunning else {
+            startServer()
+            return
+        }
+        routerTransitionInProgress = true
+        updateRouterToggle()
+        showGateway("Router is stopping", .systemOrange)
+        server.terminate()
+    }
+
+    private func updateRouterToggle() {
+        let isRunning = server?.isRunning == true
+        routerToggleButton.title = isRunning ? "Stop Router" : "Start Router"
+        routerToggleButton.isEnabled = !routerTransitionInProgress
     }
 
     private func refreshGatewayStatus() {
+        guard server?.isRunning == true else { return }
         runReadOnlyCommand("health-status") { [weak self] result in
+            guard let self, self.server?.isRunning == true else { return }
             switch result {
-            case .success(let address): self?.showGateway("Router is running on \(address)", .systemGreen)
-            case .failure: self?.showGateway("Router is not reachable", .systemRed)
+            case .success(let address): self.showGateway("Router is running on \(address)", .systemGreen)
+            case .failure: self.showGateway("Router is not reachable", .systemRed)
             }
+            self.updateRouterToggle()
         }
     }
 
@@ -129,8 +174,13 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         gatewayLabel.textColor = .secondaryLabelColor
         gatewayLabel.lineBreakMode = .byTruncatingTail
         gatewayLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let gateway = NSStackView(views: [gatewayDot, gatewayLabel])
-        gateway.spacing = 6
+        routerToggleButton.controlSize = .small
+        routerToggleButton.target = self
+        routerToggleButton.action = #selector(toggleRouter(_:))
+        routerToggleButton.toolTip = "Start or stop the Router without quitting the app"
+        updateRouterToggle()
+        let gateway = NSStackView(views: [gatewayDot, gatewayLabel, routerToggleButton])
+        gateway.spacing = 8
         let identity = NSStackView(views: [title, gateway])
         identity.orientation = .vertical
         identity.alignment = .leading
