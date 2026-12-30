@@ -1,0 +1,101 @@
+# Claude Multi Router
+
+Use DeepSeek, Codex and Claude Code models in Claude Desktop and Claude Code on your Mac. This repository contains two parts that share one local gateway:
+
+| Part | Folder | What it does |
+|---|---|---|
+| Menu bar app and gateway | `app/`, `router/` | Runs the gateway on `127.0.0.1:17843`, stores your settings, shows usage and controls the model list |
+| Claude Code plugin | `plugin/` | Adds `/router` to Claude Code, so you can choose a model for each chat |
+
+## Normal mode or Router mode
+
+The switch in the app changes the Claude Desktop profile. The gateway runs in both modes while the app is open.
+
+| | Normal mode | Router mode |
+|---|---|---|
+| Claude Desktop | Your usual profile, projects and chats | A separate gateway profile |
+| Model choice | `/router` in a Code chat or terminal session | Claude Desktop's own model picker |
+| Plugin | Works. `/router off` returns to your Claude login. | Works if you installed it in the active Claude Code profile. `/router off` returns to the model in Claude's picker. |
+| Without the plugin | Claude only | Models from the app's list |
+
+Use Normal mode with the plugin for daily work. Use Router mode if you want Claude Desktop itself to run on other models. Restart Claude Desktop after you change the mode.
+
+I tested both plugin cases with the Claude Code CLI and local test servers. I have not tested the plugin inside a running Claude Desktop in Router mode.
+
+## Choose the models in the list
+
+Click **Models…** in the app. Clear the checkbox of a service or a single model and save. Disabled entries disappear from the plugin picker and from Router mode, and the gateway rejects requests for them. For example, leave only **Codex with Pool** checked to hide Claude, DeepSeek and plain Codex.
+
+Keep at least one Router model enabled. **Ollama** controls the local Ollama models that the plugin adds. In Router mode, restart Claude Desktop to load the new list.
+
+## Install
+
+You need macOS 13 or newer, Xcode Command Line Tools and Python 3.9 or newer. Add the services you want to use:
+
+- **DeepSeek:** an API key
+- **Codex:** the Codex CLI or the ChatGPT app, signed in
+- **Codex with Pool:** the `codex-pool` command from CodexPool, with "Start on main" turned off
+- **Claude Code:** the `claude` CLI with a Pro, Max, Team or Enterprise login
+- **Router mode:** existing Claude Desktop configuration files, including the gateway profile folder
+
+Run the installer from the repository folder, then open `Claude Multi Router.app`:
+
+```sh
+bash install.command
+```
+
+The script runs the router tests, builds the app and signs it ad hoc. Keep Python installed, because the app starts the gateway with it.
+
+Open the gear menu to save a DeepSeek key, start the app at login or show a Dock icon. Choose **Install Claude Code plugin…** to add or update the plugin, then run `/reload-plugins` in open sessions. The [plugin guide](plugin/README.md) lists the commands.
+
+## Local settings
+
+The app keeps your data in `~/Library/Application Support/Claude Multi Router`, outside this repository:
+
+| File | Content |
+|---|---|
+| `config.json` | DeepSeek key, gateway token, model selection and usage counters |
+| `plugin.json` | Port, gateway token and the Ollama switch for the plugin |
+| `local.json` | Optional paths that you create yourself |
+| `original/` | Claude Desktop configuration saved before the first mode change |
+
+The app limits these files to your user account. Do not share them.
+
+If you run Claude with custom profile folders, create `local.json` and restart the app. Use absolute paths and leave out the keys you do not need:
+
+```json
+{
+  "desktop_dir": "/path/to/desktop-profile",
+  "gateway_dir": "/path/to/desktop-profile-3p",
+  "claude_config_dir": "/path/to/claude-code-profile"
+}
+```
+
+By default, the app uses Claude Desktop's folders in `~/Library/Application Support` and the Claude Code profile in `~/.claude`. You can move the whole data folder with the `CLAUDE_MULTI_ROUTER_HOME` environment variable.
+
+## Usage and privacy
+
+The dashboard counts requests, errors and tokens per service. "Unconfirmed" means that the reply contained no model ID. Limits come from the last CLI response and can be out of date. The app stores metadata for the last 100 requests and no chat text.
+
+The gateway listens on `127.0.0.1` and requires its token. It sends your prompt, chat history and tool results to the service you choose. With Codex Pool, a rotation can send the same request again through another account.
+
+"Codex with Pool" can split a request into up to two read-only tasks for `gpt-6-luna` workers. Simple requests run without workers.
+
+The gateway supports `POST /v1/messages`. Codex and Claude Code replies arrive in one piece. I have not confirmed image support.
+
+## Development
+
+```sh
+(cd router && python3 -m unittest -q)
+(cd plugin && npm ci && npm run typecheck && npm test && npm run test:cli)
+```
+
+The router tests use a temporary home folder and do not touch your Claude profiles. The CLI test needs `claude` on your PATH and talks to local test servers.
+
+## Uninstall
+
+Select **Normal mode** and turn off the login item. Remove the plugin with the commands in the [plugin guide](plugin/README.md#uninstall), then delete the app and its data folder.
+
+## Credits
+
+The plugin includes code from [Ollama for Claude Code](https://github.com/ollama/ollama-claude-code), used under the [MIT License](plugin/LICENSE).

@@ -1,0 +1,16 @@
+{
+  "name": "router",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "node scripts/build.mjs --check",
+    "test": "npm run build && node scripts/test-routing.mjs",
+    "test:cli": "npm run build && node scripts/test-cli.mjs",
+    "validate": "node scripts/build.mjs --validate"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}

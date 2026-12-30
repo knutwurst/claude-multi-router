@@ -1,0 +1,26 @@
+import type { EngineInterface } from 'claude-code'
+import { showModel, discoverModels, getConnection, type Discovery } from './gateway'
+
+async function source($: EngineInterface, model?: string): Promise<Discovery> {
+  try {
+    return await discoverModels($, await getConnection($, '', model))
+  } catch {
+    return { models: [], complete: false, connectionIssue: 'Check the Router app and its connection file.' }
+  }
+}
+
+export async function loadCatalog($: EngineInterface, selected = ''): Promise<Discovery> {
+  const [router, local] = await Promise.all([source($), source($, 'ollama-local:')])
+  const models = [...router.models, ...local.models]
+  const current = models.find(row => row.name === selected)
+  if (current && selected.startsWith('ollama-local:')) {
+    const connection = await getConnection($, '', selected)
+    current.efforts = (await showModel($, connection, selected)).efforts
+  }
+  const active = selected.startsWith('ollama-local:') ? local : router
+  const connectionIssue = !models.length
+    ? [router.connectionIssue, local.connectionIssue].filter(Boolean).join(' ') || 'No models available.'
+    : selected && !models.some(row => row.name === selected)
+      ? active.connectionIssue || 'The selected model is no longer available.' : undefined
+  return { models, complete: router.complete && local.complete, connectionIssue }
+}

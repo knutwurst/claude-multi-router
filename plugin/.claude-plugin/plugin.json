@@ -1,0 +1,23 @@
+{
+  "name": "router",
+  "displayName": "Claude Multi Router",
+  "version": "0.2.0",
+  "description": "Route Claude Code chats and subagents through the local Claude Multi Router gateway.",
+  "icon": "./assets/router.svg",
+  "types": "./types/index.d.ts",
+  "engines": { "claude-code": ">=2.1.358" },
+  "author": {
+    "name": "Claude Multi Router",
+    "url": "https://github.com/knutwurst/claude-multi-router"
+  },
+  "homepage": "https://github.com/knutwurst/claude-multi-router",
+  "repository": "https://github.com/knutwurst/claude-multi-router",
+  "license": "MIT",
+  "keywords": [
+    "claude-multi-router",
+    "local gateway",
+    "subagents"
+  ],
+  "documentationUrl": "https://github.com/knutwurst/claude-multi-router#readme",
+  "supportUrl": "https://github.com/knutwurst/claude-multi-router/issues"
+}

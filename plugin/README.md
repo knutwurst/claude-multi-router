@@ -1,0 +1,57 @@
+# Claude Multi Router plugin
+
+The plugin adds `/router` to Claude Code in the terminal and in Claude Desktop's local Code tab. Choose a model from the [Claude Multi Router app](https://github.com/knutwurst/claude-multi-router) for each chat. Keep the app running while you use its models.
+
+## Commands
+
+| Command | Main chat | Subagents |
+|---|---|---|
+| `/router off` | Claude Code's own model | Claude Code's own model |
+| `/router subagent` | Claude Code's own model | Router model |
+| `/router full` | Router model | Router model |
+
+- `/router` opens the settings bar.
+- `/router model` opens the model list. `/router model ID` selects a model by its ID.
+- `/router effort high` changes the reasoning effort. `/router effort default` clears it.
+- `/router ollama NAME` selects a local Ollama model.
+
+New chats start with routing off. Claude Code saves your choice per chat. Selecting a model turns on full routing unless you chose subagent mode.
+
+The app controls the list. Open **Models…** there to hide services or single models. Claude Desktop shows up to 64 entries in the plugin's picker.
+
+## Limits
+
+- WebFetch and server-managed tools do not work in full mode.
+- If a request fails, the plugin reports the error and does not switch to another provider.
+- "Codex with Pool" can add up to two workers per request. Subagents send their own requests on top.
+- If Claude Desktop blocks your input before the plugin runs, the plugin cannot reroute it. I have not tested this with an exhausted Claude limit.
+
+The selected service receives the chat history, project content and tool results in your requests.
+
+## Ollama
+
+Start Ollama to see installed models as **Ollama · NAME**. The plugin talks to `127.0.0.1:11434` without the gateway, so the app does not count these requests. Tool use needs a model that supports it.
+
+## Install
+
+Choose **Install Claude Code plugin…** in the app's gear menu. You need Claude Code 2.1.358 or newer.
+
+To install it from a clone instead, run these commands in the `plugin` folder and keep the folder in place:
+
+```sh
+claude plugin marketplace add "$PWD"
+claude plugin install router@multi-router --scope user
+```
+
+Run `/reload-plugins` in open sessions. Each `CLAUDE_CONFIG_DIR` has its own plugins, so install it once per profile. Disable the Ollama plugin in the same profile, because both plugins handle the same requests.
+
+## Uninstall
+
+```sh
+claude plugin uninstall router@multi-router --scope user
+claude plugin marketplace remove multi-router
+```
+
+## License
+
+[MIT](LICENSE). The plugin includes code from [Ollama for Claude Code](https://github.com/ollama/ollama-claude-code).

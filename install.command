@@ -1,0 +1,54 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+target="$(pwd -P)"
+[[ "$(uname)" == Darwin ]] || { echo "Claude Multi Router needs macOS." >&2; exit 1; }
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin"
+(cd router && python3 -m unittest -q)
+bundle="$target/Claude Multi Router.app"
+mkdir -p "$target/.build"
+build_dir="$(mktemp -d "$target/.build/install.XXXXXX")"
+staged_bundle="$build_dir/Claude Multi Router.app"
+backup_bundle="$target/.Claude Multi Router.backup.$$"
+[[ ! -e "$backup_bundle" && ! -L "$backup_bundle" && ! -L "$bundle" ]] || exit 1
+cleanup() { rm -rf "$build_dir"; }
+trap cleanup EXIT
+mkdir -p "$staged_bundle/Contents/MacOS" "$staged_bundle/Contents/Resources" "$target/.build/module-cache"
+cat > "$staged_bundle/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>ClaudeMultiRouter</string>
+<key>CFBundleIdentifier</key><string>io.github.claude-multi-router.desktop</string>
+<key>CFBundleName</key><string>Claude Multi Router</string>
+<key>CFBundleDisplayName</key><string>Claude Multi Router</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>LSUIElement</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+</dict></plist>
+PLIST
+cp router/router.py "$staged_bundle/Contents/Resources/router.py"
+mkdir "$staged_bundle/Contents/Resources/plugin"
+(cd plugin && cp -R .claude-plugin hooks types assets README.md LICENSE "$staged_bundle/Contents/Resources/plugin/")
+rm -rf "$staged_bundle/Contents/Resources/plugin/.claude-plugin/types"
+xcrun swiftc -swift-version 5 -O -module-cache-path "$target/.build/module-cache" app/*.swift -o "$staged_bundle/Contents/MacOS/ClaudeMultiRouter"
+codesign --force --sign - "$staged_bundle"
+codesign --verify --deep --strict "$staged_bundle"
+if [[ -e "$bundle" ]]; then
+  mv "$bundle" "$backup_bundle"
+fi
+if ! mv "$staged_bundle" "$bundle"; then
+  if [[ -e "$backup_bundle" ]]; then
+    mv "$backup_bundle" "$bundle" || { echo "Could not replace the bundle. The backup is at: $backup_bundle" >&2; exit 1; }
+  fi
+  echo "Could not replace the bundle." >&2
+  exit 1
+fi
+if [[ -e "$backup_bundle" ]]; then
+  rm -rf "$backup_bundle"
+fi
+echo "Built: $bundle"

@@ -1,0 +1,13 @@
+{
+  "name": "multi-router",
+  "owner": {
+    "name": "Claude Multi Router"
+  },
+  "plugins": [
+    {
+      "name": "router",
+      "source": "./"
+    }
+  ],
+  "description": "Claude Multi Router plugin for Claude Code"
+}
