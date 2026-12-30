@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import urllib.request,urllib.error,urllib.parse
-from sessions import CODEX_CONFIG,CODEX_INSTRUCTIONS,SESSIONS,SessionUnavailable,TurnFailed,Thread,ClaudeThread,parse_object
+from sessions import CATALOGS,CODEX_CONFIG,CODEX_INSTRUCTIONS,REPAIR,SESSIONS,BadReply,SessionUnavailable,TurnFailed,Thread,ClaudeThread,parse_object
 from cache_guard import CacheGuard,CacheIgnored
 import ollama
 GUARD=CacheGuard()
@@ -557,8 +557,9 @@ def _decode_model_result(out,d):
     return _decode_block(read(out),d)
 def _decode_block(r,d):
     if r.get('tool'):
-        obj=json.loads(r['arguments'])
-        if r['tool'] not in [t['name'] for t in d.get('tools',[])] or not isinstance(obj,dict):raise ValueError('Invalid tool call')
+        try:obj=json.loads(r['arguments'])
+        except ValueError as error:raise BadReply(f'arguments is not valid JSON ({error})') from None
+        if r['tool'] not in [t['name'] for t in d.get('tools',[])] or not isinstance(obj,dict):raise BadReply('Invalid tool call: the tool is not listed or arguments is not a JSON object')
         return dict(type='tool_use',id='toolu_'+uuid.uuid4().hex,name=r['tool'],input=obj)
     return dict(type='text',text=r['text'])
 def codex(d,usage=None):
@@ -869,14 +870,20 @@ def _codex_identity():
     try:account=(json.loads((home/'auth.json').read_text()).get('tokens') or {}).get('account_id')
     except (OSError,ValueError,AttributeError):account=None
     return ('codex',str(home),account)
+def _catalog_args(env):
+    try:return CATALOGS.args(codex_binary(),env)
+    except ValueError:return ()
 def codex_thread(identity,command,env,model):
-    return lambda key:Thread(SESSIONS.server(identity,command,env),key,model)
+    return lambda key:Thread(SESSIONS.server(identity,lambda:[*command,*_catalog_args(env)],env),key,model)
 def session_call(identity,create,mode,d,schema,prompt,usage,model,effort,finish):
     for attempt in range(2):
         observed={}
         thread,text,continued=SESSIONS.open(identity,create,model,mode,d,prompt)
         try:
-            block=finish(thread,thread.ask(text,schema,effort,observed),observed)
+            try:block=finish(thread,thread.ask(text,schema,effort,observed),observed)
+            except BadReply as error:
+                # A new thread would read the whole chat again without the cache.
+                block=finish(thread,thread.ask(REPAIR.format(error),schema,effort,observed),observed)
             SESSIONS.keep(thread,block)
             if isinstance(usage,dict) and observed.get('context'):usage['context']=observed['context']
             return block
@@ -902,11 +909,11 @@ def codex_call(d,binary,prompt_override=None,schema_override=None,usage=None,mod
         tmp=tmp_name
         s=Path(tmp)/'schema.json';dump(s,schema)
         out=Path(tmp)/'result'
-        args=[binary,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only',*CLIENT_TOOLS_ONLY]
+        env=_codex_env()
+        args=[binary,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only',*CLIENT_TOOLS_ONLY,*_catalog_args(env)]
         if model is not None:args.extend(['-m',model])
         if effort is not None:args.extend(['-c','model_reasoning_effort='+effort])
         args.extend(['--output-schema',str(s),'--output-last-message',str(out),'-'])
-        env=_codex_env()
         proc,observed=_run_json_usage(args,input=prompt.encode(),cwd=tmp,env=env,timeout=240)
         _merge_usage(usage,observed)
         if proc.returncode:raise ValueError('Codex CLI failed. Check codex login status and codex exec --help.')
@@ -1008,7 +1015,7 @@ def hybrid(d,usage=None,model_override=None,effort=None):
         tmp=Path(tmp)
         s=tmp/'schema.json';dump(s,schema);out=tmp/'result'
         env=_codex_env()
-        args=[binary,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only',*CLIENT_TOOLS_ONLY]
+        args=[binary,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only',*CLIENT_TOOLS_ONLY,*_catalog_args(env)]
         if model is not None:args.extend(['-m',model])
         if effort is not None:args.extend(['-c','model_reasoning_effort='+effort])
         args.extend(['--output-schema',str(s),'--output-last-message',str(out),'-'])
@@ -1051,7 +1058,7 @@ def pool(d,usage=None,model='gpt-6-luna',effort=None):
         tmp=tmp_name
         s=Path(tmp)/'schema.json';dump(s,schema)
         out=Path(tmp)/'result'
-        args=[binary,'exec','--json','-s','read-only','--ephemeral','--skip-git-repo-check',*CLIENT_TOOLS_ONLY,'-m',model]
+        args=[binary,'exec','--json','-s','read-only','--ephemeral','--skip-git-repo-check',*CLIENT_TOOLS_ONLY,*_catalog_args(_codex_env('default')),'-m',model]
         if effort is not None:args.extend(['-c','model_reasoning_effort='+effort])
         args.extend(['--output-schema',str(s),'--output-last-message',str(out),'-'])
         env=os.environ.copy()

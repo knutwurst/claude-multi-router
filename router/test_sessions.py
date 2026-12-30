@@ -14,7 +14,10 @@ import router as r
 FAKE = '''#!{python}
 import json,os,sys
 log=open(os.environ['FAKE_LOG'],'a')
+if sys.argv[1:]==['debug','models']:
+    print(json.dumps({{'models':[{{'slug':'m','tool_mode':'code_mode_only','context_window':9,'supports_search_tool':True}}]}}));sys.exit()
 total={{}};count=0
+log.write(json.dumps({{'args':sys.argv[1:]}})+'\\n');log.flush()
 def send(x):print(json.dumps(x),flush=True)
 for line in sys.stdin:
     d=json.loads(line);m=d.get('method')
@@ -25,17 +28,26 @@ for line in sys.stdin:
         log.write(json.dumps({{'start':t,'params':d['params']}})+'\\n');log.flush()
         send({{'id':d['id'],'result':{{'thread':{{'id':t}},'model':'m'}}}})
     elif m=='thread/unsubscribe':send({{'id':d['id'],'result':{{}}}})
+    elif m=='turn/interrupt':
+        log.write(json.dumps({{'interrupt':d['params']}})+'\\n');log.flush()
+        send({{'id':d['id'],'result':{{}}}})
+        send({{'method':'turn/completed','params':{{'threadId':d['params']['threadId'],'turn':{{'id':'x','items':[],'status':'interrupted'}}}}}})
     elif m=='turn/start':
         p=d['params'];t=p['threadId'];text=p['input'][0]['text']
         log.write(json.dumps({{'turn':t,'text':text,'effort':p.get('effort')}})+'\\n');log.flush()
         send({{'id':d['id'],'result':{{'turn':{{'id':'x'}}}}}})
         if 'CRASH' in text:sys.exit(1)
+        broken='could not be used' not in text or 'ALWAYS' in text
+        if 'LOOP' in text and broken:
+            for i in range(6):send({{'method':'thread/tokenUsage/updated','params':{{'threadId':t,'turnId':'x','tokenUsage':{{'total':{{'inputTokens':total[t]+i+1}},'last':{{'inputTokens':40}}}}}}}})
+            continue
         total[t]+=100
         send({{'method':'thread/tokenUsage/updated','params':{{'threadId':t,'turnId':'x','tokenUsage':{{'total':{{'inputTokens':total[t],'outputTokens':total[t]//10,'cachedInputTokens':total[t]-100}},'last':{{'inputTokens':40,'outputTokens':4}}}}}}}})
         failed='FAIL' in text and (total[t]>100 or 'ALWAYS' in text)
         plan='SPLIT' in text and 'Worker findings' not in text
         reply={{'text':'ok','tool':'','arguments':'{{}}','delegate':['a','b','c'] if plan else []}}
         if 'TOOL' in text:reply.update(text='',tool='Read')
+        if 'BADARGS' in text and broken:reply.update(text='',tool='Read',arguments='{{"a":"\\\\("}}')
         send({{'method':'item/completed','params':{{'threadId':t,'turnId':'x','item':{{'type':'agentMessage','id':'i','text':json.dumps(reply)}}}}}})
         if 'TRAILING' in text:send({{'method':'item/completed','params':{{'threadId':t,'turnId':'x','item':{{'type':'agentMessage','id':'j','text':json.dumps(dict(text='',tool='',arguments='{{}}',delegate=[]))}}}}}})
         send({{'method':'turn/completed','params':{{'threadId':t,'turn':{{'id':'x','items':[],'status':'failed' if failed else 'completed','error':{{'message':'usage limit'}} if failed else None}}}}}})
@@ -121,6 +133,34 @@ class SessionTests(unittest.TestCase):
         with patch.object(r, 'codex_call', return_value={'type': 'text', 'text': 'single'}):
             self.assertEqual(self.ask([user('CRASH')])['text'], 'single')
         self.assertEqual(self.ask([user('one')])['text'], 'ok')
+
+    def test_unusable_reply_is_corrected_in_the_same_thread(self):
+        reply = self.ask([user('BADARGS')], tools=[{'name': 'Read', 'input_schema': {}}])
+        self.assertEqual(reply['text'], 'ok')
+        self.assertEqual((len(self.events('start')), len(self.events('turn'))), (1, 2))
+        self.assertIn('arguments is not valid JSON', self.events('turn')[1]['text'])
+
+    def test_a_reply_that_stays_unusable_ends_after_one_correction(self):
+        with self.assertRaises(sessions.BadReply), patch.object(r, 'REPAIR', 'could not be used {} BADARGS ALWAYS'):
+            self.ask([user('BADARGS')], tools=[{'name': 'Read', 'input_schema': {}}])
+        self.assertEqual((len(self.events('start')), len(self.events('turn'))), (1, 2))
+
+    def test_repeated_internal_calls_are_interrupted(self):
+        self.assertEqual(self.ask([user('LOOP')])['text'], 'ok')
+        self.assertEqual([x['interrupt']['turnId'] for x in self.events('interrupt')], ['x'])
+        self.assertEqual((len(self.events('start')), len(self.events('turn'))), (1, 2))
+
+    def test_codex_gets_a_catalog_without_its_own_tools(self):
+        with patch.object(r, 'CATALOGS', sessions.Catalogs()), patch.object(r, 'codex_binary', return_value=str(self.binary)):
+            self.ask([user('one')])
+            args = self.events('args')[-1]['args']
+            self.assertEqual((args[0], args[-1]), ('-c', 'app-server'))
+            model = json.loads(Path(json.loads(args[1].split('=', 1)[1])).read_text())['models'][0]
+        self.assertNotIn('tool_mode', model)
+        self.assertEqual((model['context_window'], model['supports_search_tool']), (9, False))
+
+    def test_codex_starts_without_a_readable_catalog(self):
+        self.assertEqual(sessions.Catalogs().args('/missing/codex', {}), ())
 
     def test_threads_are_private_and_read_only(self):
         self.ask([user('one')])
