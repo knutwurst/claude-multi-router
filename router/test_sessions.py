@@ -37,6 +37,7 @@ for line in sys.stdin:
         reply={{'text':'ok','tool':'','arguments':'{{}}','delegate':['a','b','c'] if plan else []}}
         if 'TOOL' in text:reply.update(text='',tool='Read')
         send({{'method':'item/completed','params':{{'threadId':t,'turnId':'x','item':{{'type':'agentMessage','id':'i','text':json.dumps(reply)}}}}}})
+        if 'TRAILING' in text:send({{'method':'item/completed','params':{{'threadId':t,'turnId':'x','item':{{'type':'agentMessage','id':'j','text':json.dumps(dict(text='',tool='',arguments='{{}}',delegate=[]))}}}}}})
         send({{'method':'turn/completed','params':{{'threadId':t,'turn':{{'id':'x','items':[],'status':'failed' if failed else 'completed','error':{{'message':'usage limit'}} if failed else None}}}}}})
 '''
 
@@ -66,6 +67,10 @@ class SessionTests(unittest.TestCase):
 
     def events(self, kind):
         return [x for x in map(json.loads, self.log.read_text().splitlines()) if kind in x]
+
+    def test_empty_trailing_message_does_not_drop_the_tool_call(self):
+        reply = self.ask([user('TOOL TRAILING')], tools=[{'name': 'Read', 'input_schema': {}}])
+        self.assertEqual((reply['type'], reply.get('name')), ('tool_use', 'Read'))
 
     def test_follow_up_sends_only_new_entries(self):
         tools = [{'name': 'Read', 'input_schema': {}}]
@@ -121,7 +126,9 @@ class SessionTests(unittest.TestCase):
         self.ask([user('one')])
         params = self.events('start')[0]['params']
         self.assertEqual((params['ephemeral'], params['sandbox'], params['approvalPolicy']), (True, 'read-only', 'never'))
-        self.assertEqual((params['config']['features.shell_tool'], params['config']['features.unified_exec']), (False, False))
+        self.assertIn('live client tools', params['baseInstructions'])
+        for key in ('features.shell_tool', 'features.unified_exec', 'include_permissions_instructions', 'include_environment_context'):
+            self.assertIs(params['config'][key], False)
 
     def test_hybrid_plans_and_answers_in_one_thread(self):
         usage = {}

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { rmSync } from 'node:fs'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -7,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const temp = await mkdtemp(join(tmpdir(), 'router-hook-tests-'))
+process.on('exit', () => rmSync(temp, { recursive: true, force: true }))
 const dist = join(temp, 'hooks')
 
 const compiled = spawnSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'),
@@ -136,4 +138,3 @@ const connection = await adapter.getConnection(engine, base)
   await assert.rejects(adapter.switchLoaded(local, 'missing', true), /installed Ollama model/)
   console.log('Router and Ollama adapter tests passed')
 }
-await rm(temp, { recursive: true, force: true })
