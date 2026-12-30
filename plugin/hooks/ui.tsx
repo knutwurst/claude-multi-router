@@ -16,6 +16,8 @@ type UIActions = {
 }
 
 const selectLimit = 64
+const draftRequest = 'above-prompt-draft'
+const draftRows = 9
 const serviceColumns = 17
 const effortColumns = 13
 const controlColumns = 28
@@ -51,6 +53,8 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   const { mode, model } = state.route
   const isTerminal = e.surface === 'terminal'
   const isDesktop = e.surface === 'desktop'
+  // Before the first message the desktop app draws buttons and inputs, but drops every Select.
+  const isDraft = isDesktop && e.requestId === draftRequest
   const selected = state.models.find(one => one.name === model)
   const value = modelForMode(preferences, 'full')
   const warning = state.routingWarning
@@ -90,15 +94,15 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
 
   const field = (menu: Menu, columns: number) => (
     <Box key={`${menu.key}-slot`} width={isDesktop ? columns : undefined} flexGrow={isDesktop && menu.key === 'model' ? 1 : 0} flexShrink={menu.key === 'model' ? 1 : 0} minWidth={0}>
-      {isTerminal
-        ? pickerMenu($, e, state.openMenu, menu, actions.setOpenMenu)
+      {isTerminal || isDraft
+        ? pickerMenu($, e, state.openMenu, isDraft ? { ...menu, searchable: menu.options.length > draftRows } : menu, actions.setOpenMenu)
         : <Select key={menu.key} value={menu.value} onSelect={menu.onSelect}
           options={isDesktop ? menu.options.map(one => ({ ...one, label: fitLabel(one.label, columns) })) : menu.options} />}
     </Box>
   )
   return (
     <Box key="router-bar" flexDirection="column" paddingX={1}>
-      <Box key="controls" flexDirection="row" alignItems={isTerminal ? 'flex-start' : 'center'} columnGap={isTerminal ? 2 : 1}>
+      <Box key="controls" flexDirection="row" alignItems={isTerminal || isDraft && state.openMenu ? 'flex-start' : 'center'} columnGap={isTerminal ? 2 : 1}>
         <Box key="status" flexShrink={0}>
           {Svg ? <Svg source={statusDot(status)} alt={statusLabel} width={12} height={12} /> : <Text color={statusColor}>●</Text>}
         </Box>

@@ -94,6 +94,20 @@ try {
   for (const state of states) assert.equal(named(render(state, {}, 'terminal'), 'Svg').length, 0)
   const terminal = render(base, {}, 'terminal')
   assert.equal(named(terminal, 'Select').length, 0, 'terminal keeps the custom picker')
+  const draft = (preferences, extra = {}) => renderUI($, { surface: 'desktop', component: 'AbovePrompt', requestId: 'above-prompt-draft', props: { bodyColumns: 84, maxRows: 12 } },
+    { preferences, route: route(preferences), models, notice: '', endpoint: '', ...extra }, actions)
+  const unset = { ...base, model: null, enabled: false }
+  const press = (tree, key) => named(tree, 'Button').find(node => node.props.key === key).props.onPress()
+  calls.length = 0
+  assert.equal(named(draft(unset), 'Select').length, 0, 'the app drops Select before the first message')
+  assert.deepEqual(named(draft(unset), 'Button').map(node => node.props.label), ['Codex with Pool ▾', 'Select a model ▾', 'Default ▾', 'Off', 'Subagents', 'On'])
+  assert.ok(!named(draft(unset, { openMenu: { key: 'model' } }), 'Button').some(node => node.props.key === 'model-option-'), 'the placeholder is no choice')
+  await press(draft(unset), 'model')
+  await press(draft(unset, { openMenu: { key: 'model' } }), 'model-option-pool')
+  await press(draft(unset, { openMenu: { key: 'service' } }), 'service-option-DeepSeek')
+  await press(draft(base, { openMenu: { key: 'reasoning-effort' } }), 'reasoning-effort-option-low')
+  assert.deepEqual(calls, [['setOpenMenu', { key: 'model' }], ['setOpenMenu', null], ['setModel', 'pool'],
+    ['setOpenMenu', null], ['setModel', 'plain'], ['setOpenMenu', null], ['setEffort', 'low']])
   if (process.env.ROUTER_UI_DUMP) await writeFile(process.env.ROUTER_UI_DUMP, JSON.stringify([render({ ...base, enabled: false }, { isConnected: true }), render({ ...base, mode: 'subagent' }, { isConnected: true }), render({ ...base, model: 'plain' }, { isConnected: true }), render(base, { isConnected: false })]))
   console.log('Router bar layout tests passed')
 } finally { await rm(temp, { recursive: true, force: true }) }

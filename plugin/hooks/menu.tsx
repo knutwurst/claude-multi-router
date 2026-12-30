@@ -30,7 +30,8 @@ export function pickerMenu($: EngineInterface, e: RenderInput<'AbovePrompt' | 'P
   const title = [label, selectedLabel].filter(Boolean).join(': ')
   const isOpen = open?.key === key
   const query = isOpen ? open.query ?? '' : ''
-  const options = isOpen && query.trim() ? menu.options.filter(one => matches(one, query)) : menu.options
+  const choices = menu.options.filter(one => one.value)
+  const options = isOpen && query.trim() ? choices.filter(one => matches(one, query)) : choices
   const virtual = isOpen && menu.searchable && options.length > 128
   const viewport = Math.ceil(e.props.scroll?.bodyRows || (e.component === 'AbovePrompt' ? e.props.maxRows : 12))
   const offset = Math.floor(e.props.scroll?.offset ?? 0)
