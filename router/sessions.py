@@ -107,7 +107,7 @@ class Thread:
         self.server=server;self.key=key;self.seen=[];self.reply=None;self.system=None;self.tools=None;self.used=time.monotonic()
         self.totals={'inputTokens':0,'outputTokens':0,'cachedInputTokens':0}
         result=server.call('thread/start',{'ephemeral':True,'cwd':server.folder.name,'sandbox':'read-only','approvalPolicy':'never',
-            'config':{'model_auto_compact_token_limit':1000000000},**({'model':model} if model else {})})
+            'config':{'model_auto_compact_token_limit':1000000000,'features.shell_tool':False,'features.unified_exec':False},**({'model':model} if model else {})})
         self.id=result['thread']['id'];self.model=result.get('model')
 
     def ask(self,prompt,schema,effort=None,usage=None,timeout=240):

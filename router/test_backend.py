@@ -157,6 +157,7 @@ class BackendTests(unittest.TestCase):
                 output = Path(args[args.index('--output-last-message')+1])
                 output.write_text(json.dumps(plan))
                 self.assertIn('read-only', args)
+                self.assertIn('features.shell_tool=false', args)
                 return r.subprocess.CompletedProcess(args, 0, b'', b'')
             run.side_effect = coordinator
             result = r.hybrid({'messages':[{'role':'user','content':'do work'}], 'tools':[{'name':'Read'}]})

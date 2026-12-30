@@ -191,6 +191,7 @@ with open(out,"w") as f: json.dump({"text":"","tool":"Read","arguments":"{\\"pat
                 observed=json.loads(capture.read_text())
                 self.assertIn('--json',observed['args'])
                 self.assertIn('read-only',observed['args'])
+                self.assertIn('features.shell_tool=false',observed['args'])
                 self.assertIn('--ephemeral',observed['args'])
                 self.assertIn('--skip-git-repo-check',observed['args'])
                 self.assertEqual(observed['args'][observed['args'].index('-m')+1],'gpt-6-luna')

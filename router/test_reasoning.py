@@ -43,7 +43,8 @@ class ReasoningEffortTests(unittest.TestCase):
 
         with patch.object(r, '_run_json_usage', side_effect=run):
             r.codex_call({'messages': [{'role': 'user', 'content': 'hello'}]}, '/codex', model='m', effort='high')
-        self.assertEqual(captured['args'][captured['args'].index('-c') + 1], 'model_reasoning_effort=high')
+        self.assertEqual(captured['args'][captured['args'].index('model_reasoning_effort=high') - 1], '-c')
+        self.assertIn('features.shell_tool=false', captured['args'])
 
     def test_claude_effort_is_forwarded(self):
         output = json.dumps({'type': 'result', 'structured_output': {'text': 'ok', 'tool': '', 'arguments': '{}'}}).encode()

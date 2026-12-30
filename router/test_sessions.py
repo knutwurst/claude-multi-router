@@ -121,6 +121,7 @@ class SessionTests(unittest.TestCase):
         self.ask([user('one')])
         params = self.events('start')[0]['params']
         self.assertEqual((params['ephemeral'], params['sandbox'], params['approvalPolicy']), (True, 'read-only', 'never'))
+        self.assertEqual((params['config']['features.shell_tool'], params['config']['features.unified_exec']), (False, False))
 
     def test_hybrid_plans_and_answers_in_one_thread(self):
         usage = {}
