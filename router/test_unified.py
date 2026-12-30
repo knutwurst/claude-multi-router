@@ -283,5 +283,21 @@ class UnifiedCatalogTests(unittest.TestCase):
             self.assertIn(b'event: message_start', handler.replies[0][1])
 
 
+    def test_pool_only_never_uses_the_main_account(self):
+        model = gateway_id('pool-only', 'x-luna')
+        self.config.write_text(json.dumps({'gateway_token': 'token', 'settings': {'port': r.PORT},
+            'all_models': [model], 'all_routes': {model: ['pool-only', 'x-luna']}}))
+        with patch.object(r, 'pool_request', return_value={'type': 'text', 'text': 'done'}) as pool, patch.object(r, 'hybrid') as hybrid, \
+             patch.object(r, 'codex_call') as codex, patch.object(r, 'codex_reasoning_efforts', return_value=['high']), \
+             patch.object(r, '_record_usage') as record:
+            handler = self.handler('/all/v1/messages', {'model': model, 'messages': [], 'router_effort': 'high'})
+            handler.do_POST()
+        self.assertEqual(handler.replies[0][0], 200)
+        self.assertEqual(pool.call_args.kwargs, {'model': 'x-luna', 'effort': 'high'})
+        hybrid.assert_not_called()
+        codex.assert_not_called()
+        self.assertIn('Pool only', str(record.call_args))
+
+
 if __name__ == '__main__':
     unittest.main()

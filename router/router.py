@@ -1,8 +1,9 @@
-import re,os,json,secrets,sys,shutil,tempfile,subprocess,hmac,uuid,time,stat,fcntl,datetime,hashlib
+import re,os,json,secrets,sys,shutil,tempfile,subprocess,hmac,uuid,time,stat,fcntl,datetime,hashlib,threading,zoneinfo
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import urllib.request,urllib.error,urllib.parse
+from codex_sessions import SESSIONS,SessionUnavailable,TurnFailed
 STATE=Path(os.environ.get('CLAUDE_MULTI_ROUTER_HOME') or Path.home()/'Library/Application Support/Claude Multi Router').expanduser().resolve()
 CONFIG=STATE/'config.json'
 def local_settings():
@@ -98,7 +99,7 @@ def config():
     return _config_transaction()
 def update_config(change):
     _config_transaction(change)
-SERVICE_NAMES=('Claude Pro','Codex','Codex with Pool','DeepSeek','Codex Pool','Claude Code')
+SERVICE_NAMES=('Claude Pro','Codex','Codex with Pool','Pool only','DeepSeek','Codex Pool','Claude Code')
 def _empty_usage():
     return {'requests':0,'errors':0,'input':None,'output':None,'measured':0,'quota':None,'limits':[]}
 def _usage_services(c):
@@ -121,9 +122,9 @@ def _record_usage(name,error=False,usage=None,limits=None,activity=None):
         clean_activity={}
         for key in ('service','requested_model','actual_model'):
             value=activity.get(key)
-            if key=='service' and value in ('Claude Code','Codex','Codex with Pool','DeepSeek'):clean_activity[key]=value
+            if key=='service' and value in ('Claude Code','Codex','Codex with Pool','Pool only','DeepSeek'):clean_activity[key]=value
             elif key!='service' and isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',value):clean_activity[key]=value
-        for key in ('workers_started','workers_completed','duration_ms','timestamp','input','output'):
+        for key in ('workers_started','workers_completed','duration_ms','timestamp','input','output','cached'):
             if type(activity.get(key)) is int and activity[key]>=0:clean_activity[key]=activity[key]
         if type(activity.get('error')) is bool:clean_activity['error']=activity['error']
     def change(c):
@@ -148,7 +149,9 @@ def _record_usage(name,error=False,usage=None,limits=None,activity=None):
 def usage_data():
     c=config()
     activity=c.get('activity',[])
-    return {'since':c.get('usage_since') or datetime.date.today().isoformat(),'services':_usage_services(c),'activity':activity if isinstance(activity,list) else []}
+    providers={provider:accounts(provider,c) for provider in ACCOUNT_PROVIDERS}
+    known={provider:{'selected':x['selected'],'items':[{'id':i['id'],'title':_account_title(i)} for i in x['items']]} for provider,x in providers.items()}
+    return {'accounts':known,'since':c.get('usage_since') or datetime.date.today().isoformat(),'services':_usage_services(c),'activity':activity if isinstance(activity,list) else []}
 def refresh_usage():
     c=config();key=c.get('deepseek_key','').strip()
     if key:
@@ -165,10 +168,11 @@ def refresh_usage():
                 if not isinstance(row,dict):row=_empty_usage();stats['DeepSeek']=row
                 row['quota']=quota
             update_config(save_quota)
-    return usage_data()
+    return refresh_limits()
 def _merge_usage(target,value):
     if not isinstance(target,dict) or not isinstance(value,dict):return
     if isinstance(value.get('actual_model'),str) and value['actual_model']:target['actual_model']=value['actual_model']
+    if type(value.get('cached')) is int:target['cached']=(target.get('cached') or 0)+value['cached']
     if value.get('measured') is True and type(value.get('input')) is int and type(value.get('output')) is int:
         target['input']=(target.get('input') or 0)+value['input'];target['output']=(target.get('output') or 0)+value['output'];target['measured']=True
 def _usage_input(u, input_keys=('input_tokens','input','prompt_tokens')):
@@ -187,7 +191,8 @@ def _usage_counts(u, input_keys=('input_tokens','input','prompt_tokens'), output
     i=_usage_input(u,input_keys)
     o=next((u[k] for k in output_keys if type(u.get(k)) is int),None)
     if i is None or o is None:return None
-    return {'input':i,'output':o,'measured':True}
+    cached=next((u[k] for k in ('cached_input_tokens','cache_read_input_tokens') if type(u.get(k)) is int),None)
+    return {'input':i,'output':o,'measured':True,**({} if cached is None else {'cached':cached})}
 def _usage_field(u,keys):
     if not isinstance(u,dict):return None
     return next((u[k] for k in keys if type(u.get(k)) is int),None)
@@ -359,7 +364,8 @@ def switch(mode,deepseek_model=None):
         if mode=='deepseek':update_config(lambda c:c.update(deepseek_model=previous_deepseek_model))
         raise
     if folder!=STATE/'original':shutil.rmtree(folder,ignore_errors=True)
-PROVIDERS=(('deepseek','DeepSeek'),('codex','Codex'),('pool','Codex with Pool'),('claude','Claude Code'))
+PROVIDERS=(('deepseek','DeepSeek'),('codex','Codex'),('pool','Codex with Pool'),('pool-only','Pool only'),('claude','Claude Code'))
+ROUTE_PROVIDERS=tuple(provider for provider,_ in PROVIDERS)
 def visibility(c=None):
     stored=(config() if c is None else c).get('visibility')
     if not isinstance(stored,dict):stored={}
@@ -369,12 +375,15 @@ def _is_visible(hidden,provider,model):
 def _discover_models(skip=()):
     found={provider:[] for provider,_ in PROVIDERS};plan=None
     if 'deepseek' not in skip and has_key():found['deepseek']=list(config().get('deepseek_models',[]))
-    if not {'codex','pool'}<=set(skip):
+    if not {'codex','pool','pool-only'}<=set(skip):
         try:codex_ready();models=hybrid_models()['models']
         except Exception:models=[]
         if 'codex' not in skip:found['codex']=models
-        if models and 'pool' not in skip:
-            try:pool_ready();found['pool']=pool_models()
+        if models and not {'pool','pool-only'}<=set(skip):
+            try:
+                pool_ready();available=pool_models()
+                if 'pool' not in skip:found['pool']=available
+                if 'pool-only' not in skip:found['pool-only']=[model for model in available if model.endswith('-luna')]
             except Exception:pass
     if 'claude' not in skip:
         try:plan=claude_ready();found['claude']=_claude_cached_models()
@@ -423,7 +432,9 @@ def set_visibility(data):
     return {'updated':True,'active':active}
 
 def _claude_cached_models():
-    root=Path(_claude_env().get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')
+    return _claude_catalog() or (_claude_catalog('default') if account_home('claude') else [])
+def _claude_catalog(account=None):
+    root=Path(_claude_env(account).get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')
     cache=root/'cache'/'model-catalog'
     if not cache.is_dir() or cache.is_symlink():return []
     settings=root/'.claude.json' if root!=Path.home()/'.claude' else Path.home()/'.claude.json'
@@ -450,7 +461,7 @@ def tier_catalog(models,routes):
     suffixes=('claude-haiku-4-5','claude-sonnet-4-6','claude-opus-4-6','claude-fable-5')
     aliases=dict(routes)
     ordered=[]
-    provider_rank={'deepseek':0,'codex':1,'pool':2,'claude':3}
+    provider_rank={'deepseek':0,'codex':1,'pool':2,'pool-only':3,'claude':4}
     family_rank={'pro':0,'flash':1,'astra':0,'sol':1,'terra':2,'luna':3,
                  'opus':1,'sonnet':2,'haiku':3,'fable':0}
     for i,item in enumerate(models):
@@ -466,7 +477,7 @@ def tier_catalog(models,routes):
                 raise ValueError('Ambiguous model route')
             item=dict(item,name=new)
         version=tuple(int(part) for part in re.findall(r'\d+',actual))
-        ordered.append(((provider_rank.get(provider,4),tier,tuple(-v for v in version)+(0,),i),item))
+        ordered.append(((provider_rank.get(provider,5),tier,tuple(-v for v in version)+(0,),i),item))
     return [item for _,item in sorted(ordered,key=lambda row:row[0])],aliases
 
 def _save_all_catalog(catalog):
@@ -502,7 +513,7 @@ def _decode_block(r,d):
     return dict(type='text',text=r['text'])
 def codex(d,usage=None):
     binary=codex_ready()
-    return codex_call(d,binary,usage=usage)
+    return codex_request(d,binary,usage=usage)
 def claude_binary():
     found=shutil.which('claude')
     candidates=[found] if found else []
@@ -510,13 +521,15 @@ def claude_binary():
     for candidate in candidates:
         if candidate and Path(candidate).is_file() and os.access(candidate,os.X_OK):return str(candidate)
     raise ValueError('Claude Code CLI not found. Install it or add claude to PATH.')
-def _claude_env():
+def _claude_env(account=None):
     env=os.environ.copy()
     for key in ('ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','ANTHROPIC_OAUTH_TOKEN','ANTHROPIC_BASE_URL','ANTHROPIC_BEDROCK_BASE_URL','ANTHROPIC_VERTEX_PROJECT_ID','ANTHROPIC_VERTEX_REGION','CLAUDE_CODE_OAUTH_TOKEN','CLAUDE_CODE_USE_BEDROCK','CLAUDE_CODE_USE_VERTEX','CLAUDE_CODE_USE_FOUNDRY'):
         env.pop(key,None)
     env.pop('CLAUDE_CONFIG_DIR',None)
     if local_settings().get('claude_config_dir') is not None:
         env['CLAUDE_CONFIG_DIR']=str(local_path('claude_config_dir',''))
+    home=account_home('claude',account)
+    if home:env['CLAUDE_CONFIG_DIR']=str(home)
     return env
 def claude_ready():
     binary=claude_binary()
@@ -605,7 +618,7 @@ def install_plugin():
     if not source.is_dir():source=Path(__file__).resolve().parent.parent/'plugin'
     if not (source/'.claude-plugin/plugin.json').is_file():raise ValueError('The plugin files are missing from the app bundle.')
     sync_plugin_config()
-    binary=claude_binary();env=_claude_env();target=safe(STATE/'plugin')
+    binary=claude_binary();env=_claude_env('default');target=safe(STATE/'plugin')
     staged=Path(tempfile.mkdtemp(dir=STATE)).resolve()
     try:
         for name in ('.claude-plugin','hooks','types','assets','README.md','LICENSE'):
@@ -620,6 +633,164 @@ def install_plugin():
         result=run(*args)
         if result.returncode:raise ValueError('Plugin installation failed: '+result.stdout.decode(errors='replace').strip()[-400:])
     return 'Plugin installed. Run /reload-plugins in open Claude Code sessions.'
+MAX_WORKERS=16
+ACCOUNT_PROVIDERS={'codex':'Codex','claude':'Claude Code'}
+def accounts(provider,c=None):
+    stored=(config() if c is None else c).get('accounts')
+    stored=stored.get(provider) if isinstance(stored,dict) else None
+    if not isinstance(stored,dict):stored={}
+    items=[x for x in stored.get('items',[]) if isinstance(x,dict) and re.fullmatch(r'default|[0-9a-f]{12}',str(x.get('id')))]
+    if not any(x['id']=='default' for x in items):items.insert(0,{'id':'default'})
+    selected=stored.get('selected')
+    return {'selected':selected if any(x['id']==selected for x in items) else 'default','items':items}
+def account_home(provider,account=None):
+    if provider not in ACCOUNT_PROVIDERS:raise ValueError('Unknown account service.')
+    account=account or accounts(provider)['selected']
+    if account=='default':return None
+    if not re.fullmatch(r'[0-9a-f]{12}',account):raise ValueError('Unknown account.')
+    return safe(STATE/'accounts'/provider/account)
+def _codex_env(account=None):
+    env=os.environ.copy()
+    for key in ('OPENAI_API_KEY','CODEX_API_KEY','ANTHROPIC_API_KEY'):env.pop(key,None)
+    home=account_home('codex',account)
+    if home:env['CODEX_HOME']=str(home)
+    return env
+def _codex_models_cache():
+    default=Path(os.environ.get('CODEX_HOME',str(Path.home()/'.codex'))).expanduser()
+    for home in (account_home('codex'),default):
+        if home:
+            try:data=json.loads((home/'models_cache.json').read_text())
+            except (OSError,ValueError,TypeError):continue
+            if isinstance(data,dict) and isinstance(data.get('models'),list):return data['models']
+    return []
+def _account_title(info):
+    return ' · '.join(x for x in (info.get('plan','').title(),info.get('workspace'),info.get('email')) if x) or 'Current login'
+def _window_label(minutes):
+    if minutes%1440==0:return f'{minutes//1440}-day limit'
+    return f'{minutes//60}-hour limit' if minutes%60==0 else f'{minutes}-minute limit'
+def _codex_limits(result):
+    rates=result.get('rateLimits') if isinstance(result,dict) else None
+    limits=[]
+    for key in ('primary','secondary'):
+        window=rates.get(key) if isinstance(rates,dict) else None
+        if not isinstance(window,dict):continue
+        used,minutes,reset=(window.get(x) for x in ('usedPercent','windowDurationMins','resetsAt'))
+        if type(used) in (int,float) and type(minutes) is int and minutes>0 and type(reset) in (int,float):
+            limits.append({'label':_window_label(minutes),'usedPercent':min(100,max(0,used)),'resetAt':reset})
+    return limits
+def _codex_status(account=None):
+    messages=[{'id':0,'method':'initialize','params':{'clientInfo':{'name':'claude-multi-router','version':'1'}}},{'method':'initialized'},
+              {'id':1,'method':'account/read','params':{}},{'id':2,'method':'account/rateLimits/read'}]
+    p=subprocess.Popen([codex_binary(),'app-server'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=_codex_env(account))
+    timer=threading.Timer(20,p.kill);timer.start();found={}
+    try:
+        p.stdin.write(b''.join(json.dumps(x).encode()+b'\n' for x in messages));p.stdin.flush()
+        for line in p.stdout:
+            try:data=json.loads(line)
+            except ValueError:continue
+            if isinstance(data,dict) and data.get('id') in (1,2):found[data['id']]=data.get('result')
+            if len(found)==2:break
+    finally:
+        timer.cancel();p.kill();p.stdin.close();p.stdout.close();p.wait()
+    info=(found.get(1) or {}).get('account')
+    if not isinstance(info,dict):raise ValueError('Codex is not signed in with this account.')
+    identity={'email':info.get('email') or '','plan':info.get('planType') or info.get('type') or '','workspace':info.get('workspaceName') or ''}
+    return identity,_codex_limits(found.get(2))
+def _claude_reset(text,now=None):
+    match=re.search(r'resets (?:([A-Z][a-z]{2}) (\d{1,2}) at )?(\d{1,2})(?::(\d{2}))?(am|pm) \(([^)]+)\)',text)
+    if not match:return None
+    month,day,hour,minute,half,zone=match.groups()
+    try:
+        now=now or datetime.datetime.now(zoneinfo.ZoneInfo(zone));now=now.astimezone(zoneinfo.ZoneInfo(zone))
+        value=now.replace(hour=int(hour)%12+(12 if half=='pm' else 0),minute=int(minute or 0),second=0,microsecond=0)
+        if month:
+            value=value.replace(month='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split().index(month)+1,day=int(day))
+            if value<now-datetime.timedelta(days=30):value=value.replace(year=value.year+1)
+        elif value<now:value+=datetime.timedelta(days=1)
+        return value.timestamp()
+    except (ValueError,KeyError,zoneinfo.ZoneInfoNotFoundError):return None
+def _claude_limits(text,now=None):
+    limits=[]
+    for prefix,label in (('Current session','5-hour limit'),('Current week (all models)','7-day limit')):
+        for line in text.splitlines():
+            match=re.match(re.escape(prefix)+r': (\d+(?:\.\d+)?)% used',line)
+            if not match:continue
+            reset=_claude_reset(line,now)
+            limits.append(dict(label=label,usedPercent=min(100.0,float(match[1])),resetAt=reset or time.time()+300,**({} if reset else {'resetUnknown':True})))
+            break
+    return limits
+def _claude_status(account=None):
+    binary=claude_binary();env=_claude_env(account)
+    def run(*args):return subprocess.run([binary,*args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=40,env=env,cwd=STATE)
+    info=json.loads(run('auth','status','--json').stdout)
+    if not isinstance(info,dict) or info.get('loggedIn') is not True:raise ValueError('Claude Code is not signed in with this account.')
+    name=info.get('orgName') or '';email=info.get('email') or ''
+    identity={'email':email,'plan':info.get('subscriptionType') or '','workspace':'' if email and name.startswith(email) else name}
+    try:data=json.loads(run('--safe-mode','-p','/usage','--output-format','json','--no-session-persistence').stdout)
+    except (ValueError,subprocess.TimeoutExpired):data={}
+    text=data.get('result') if isinstance(data,dict) else None
+    return identity,_claude_limits(text) if isinstance(text,str) else []
+def _store_account(provider,account,identity=None,limits=None,select=False):
+    def change(c):
+        stored=accounts(provider,c)
+        item=next((x for x in stored['items'] if x['id']==account),None)
+        if item is None:item={'id':account};stored['items'].append(item)
+        if identity:item.update(identity)
+        if select:stored['selected']=account
+        everything=c.get('accounts') if isinstance(c.get('accounts'),dict) else {}
+        c['accounts']={**everything,provider:stored}
+        if limits is not None and stored['selected']==account:
+            stats=c.get('usage')
+            if not isinstance(stats,dict):stats=c['usage']={}
+            row=stats.setdefault(ACCOUNT_PROVIDERS[provider],_empty_usage())
+            row['limits']=limits
+    update_config(change)
+def _account_status(provider,account=None):
+    return (_codex_status if provider=='codex' else _claude_status)(account)
+def refresh_limits():
+    selected={provider:accounts(provider)['selected'] for provider in ACCOUNT_PROVIDERS}
+    def load(provider):
+        try:return provider,_account_status(provider,selected[provider])
+        except (OSError,ValueError,subprocess.SubprocessError):return provider,None
+    with ThreadPoolExecutor(max_workers=2) as executor:results=list(executor.map(load,ACCOUNT_PROVIDERS))
+    for provider,status in results:
+        if status:_store_account(provider,selected[provider],*status)
+    return usage_data()
+def select_account(provider,account):
+    if provider not in ACCOUNT_PROVIDERS or account not in [x['id'] for x in accounts(provider)['items']]:raise ValueError('Unknown account.')
+    identity,limits=_account_status(provider,account)
+    _store_account(provider,account,identity,limits,select=True)
+    return usage_data()
+def add_account(provider):
+    if provider not in ACCOUNT_PROVIDERS:raise ValueError('Unknown account service.')
+    account=uuid.uuid4().hex[:12];home=account_home(provider,account)
+    home.mkdir(parents=True,mode=0o700)
+    try:
+        command=[codex_binary(),'login'] if provider=='codex' else [claude_binary(),'auth','login']
+        env=_codex_env(account) if provider=='codex' else _claude_env(account)
+        result=subprocess.run(command,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=300,env=env,cwd=home)
+        if result.returncode:raise ValueError('Sign-in was cancelled or failed.')
+        identity,limits=_account_status(provider,account)
+        _store_account(provider,account,identity,limits,select=True)
+    except BaseException as error:
+        shutil.rmtree(home,ignore_errors=True)
+        if isinstance(error,subprocess.TimeoutExpired):raise ValueError('Sign-in was not completed within five minutes.') from error
+        raise
+    return usage_data()
+def remove_account(provider,account):
+    if provider not in ACCOUNT_PROVIDERS or account=='default' or account not in [x['id'] for x in accounts(provider)['items']]:raise ValueError('This account cannot be removed.')
+    home=account_home(provider,account)
+    command=[codex_binary(),'logout'] if provider=='codex' else [claude_binary(),'auth','logout']
+    env=_codex_env(account) if provider=='codex' else _claude_env(account)
+    try:subprocess.run(command,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30,env=env)
+    except subprocess.SubprocessError:pass
+    def change(c):
+        stored=accounts(provider,c);stored['items']=[x for x in stored['items'] if x['id']!=account]
+        if stored['selected']==account:stored['selected']='default';c.get('usage',{}).get(ACCOUNT_PROVIDERS[provider],{})['limits']=[]
+        c['accounts']={**c.get('accounts',{}),provider:stored}
+    update_config(change)
+    shutil.rmtree(home,ignore_errors=True)
+    return refresh_limits()
 def codex_binary():
     candidates=[]
     found=shutil.which('codex')
@@ -636,6 +807,30 @@ def codex_ready():
     except (OSError,subprocess.TimeoutExpired) as ex:raise ValueError('Codex CLI could not run --version. Check its installation and permissions.') from ex
     if p.returncode:raise ValueError('Codex CLI --version failed. Check its installation and permissions.')
     return binary
+def _codex_identity():
+    home=account_home('codex') or Path(os.environ.get('CODEX_HOME',str(Path.home()/'.codex'))).expanduser()
+    try:account=(json.loads((home/'auth.json').read_text()).get('tokens') or {}).get('account_id')
+    except (OSError,ValueError,AttributeError):account=None
+    return ('codex',str(home),account)
+def session_call(identity,command,env,mode,d,schema,prompt,usage,model,effort,finish):
+    for attempt in range(2):
+        observed={}
+        thread,text,continued=SESSIONS.open(identity,command,env,model,mode,d,prompt)
+        try:
+            block=finish(thread,thread.ask(text,schema,effort,observed),observed)
+            SESSIONS.keep(thread,block)
+            return block
+        except (TurnFailed,SessionUnavailable,json.JSONDecodeError):
+            thread.drop()
+            if not continued or attempt:raise
+        except BaseException:
+            thread.drop();raise
+        finally:
+            _merge_usage(usage,observed)
+def codex_request(d,binary,usage=None,model=None,effort=None):
+    schema,prompt=request_prompt(d)
+    try:return session_call(_codex_identity(),[binary],_codex_env(),'direct',d,schema,prompt,usage,model,effort,lambda thread,result,observed:_decode_block(result,d))
+    except SessionUnavailable:return codex_call(d,binary,usage=usage,model=model,effort=effort)
 def codex_call(d,binary,prompt_override=None,schema_override=None,usage=None,model=None,effort=None):
     if isinstance(usage,dict):usage.pop('actual_model',None)
     schema,prompt=request_prompt(d)
@@ -649,20 +844,13 @@ def codex_call(d,binary,prompt_override=None,schema_override=None,usage=None,mod
         if model is not None:args.extend(['-m',model])
         if effort is not None:args.extend(['-c','model_reasoning_effort='+effort])
         args.extend(['--output-schema',str(s),'--output-last-message',str(out),'-'])
-        env=os.environ.copy()
-        for k in ('OPENAI_API_KEY','CODEX_API_KEY','ANTHROPIC_API_KEY'):env.pop(k,None)
+        env=_codex_env()
         proc,observed=_run_json_usage(args,input=prompt.encode(),cwd=tmp,env=env,timeout=240)
         _merge_usage(usage,observed)
         if proc.returncode:raise ValueError('Codex CLI failed. Check codex login status and codex exec --help.')
         return _decode_model_result(out,d)
 def hybrid_models():
-    codex_home=Path(os.environ.get('CODEX_HOME',str(Path.home()/'.codex'))).expanduser()
-    cache=codex_home/'models_cache.json'
-    try:
-        data=json.loads(cache.read_text())
-    except (OSError,ValueError,TypeError):
-        data={}
-    entries=data.get('models',[]) if isinstance(data,dict) else []
+    entries=_codex_models_cache()
     models=[]
     if isinstance(entries,list):
         for item in entries:
@@ -673,11 +861,7 @@ def hybrid_models():
     if not isinstance(selected,str) or selected not in models:selected=models[0] if models else ''
     return {'models':models,'selected':selected}
 def codex_reasoning_efforts(model):
-    codex_home=Path(os.environ.get('CODEX_HOME',str(Path.home()/'.codex'))).expanduser()
-    try:data=json.loads((codex_home/'models_cache.json').read_text())
-    except (OSError,ValueError,TypeError):return []
-    entries=data.get('models',[]) if isinstance(data,dict) else []
-    if not isinstance(entries,list):return []
+    entries=_codex_models_cache()
     for item in entries:
         if not isinstance(item,dict) or model not in (item.get('id'),item.get('slug')):continue
         levels=item.get('supported_reasoning_levels',[]);result=[]
@@ -690,41 +874,21 @@ def codex_reasoning_efforts(model):
 def model_reasoning_efforts(provider,model):
     if provider=='deepseek' and model in ('deepseek-flash','deepseek-v4-pro','deepseek-v4-flash'):
         return ['off','low','high','max']
-    return codex_reasoning_efforts(model) if provider in ('codex','pool') else ['low','medium','high'] if provider=='claude' else []
+    return codex_reasoning_efforts(model) if provider in ('codex','pool','pool-only') else ['low','medium','high'] if provider=='claude' else []
 def set_hybrid_model(model_id):
     if not isinstance(model_id,str) or model_id not in hybrid_models()['models']:
         raise ValueError('Invalid hybrid model. Use an ID from hybrid-models.')
     update_config(lambda c:c.update(hybrid_model=model_id))
-def hybrid(d,usage=None,model_override=None,effort=None):
-    if isinstance(usage,dict):
-        if type(usage.get('workers_started')) is not int:usage['workers_started']=0
-        if type(usage.get('workers_completed')) is not int:usage['workers_completed']=0
-    binary=codex_ready()
-    selection=hybrid_models()
-    model=model_override or selection['selected'] or None
-    schema,base_prompt=request_prompt(d)
-    schema['properties']['delegate']={'type':'array','items':{'type':'string'},'maxItems':2}
-    schema['required'].append('delegate')
-    prompt=('You coordinate up to two independent read-only subtasks. If useful, return them in delegate '
-            'with empty text and tool and arguments="{}". Otherwise return delegate=[] and directly '
-            'give the final answer or request a client tool as follows. '+base_prompt)
-    with resolved_tempdir() as tmp:
-        tmp=Path(tmp)
-        s=tmp/'schema.json';dump(s,schema);out=tmp/'result'
-        env=os.environ.copy()
-        for k in ('OPENAI_API_KEY','CODEX_API_KEY','ANTHROPIC_API_KEY'):env.pop(k,None)
-        args=[binary,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only']
-        if model is not None:args.extend(['-m',model])
-        if effort is not None:args.extend(['-c','model_reasoning_effort='+effort])
-        args.extend(['--output-schema',str(s),'--output-last-message',str(out),'-'])
-        p,observed=_run_json_usage(args,input=prompt.encode(),cwd=tmp,env=env,timeout=120)
-        _merge_usage(usage,observed)
-        if p.returncode:raise ValueError('Hybrid coordinator failed. Check Codex CLI and its login.')
-        plan=json.loads(out.read_text())
+def worker_limit():
+    try:entries=json.loads(POOL_CONFIG.read_text()).get('accounts')
+    except (OSError,ValueError,AttributeError):entries=None
+    count=sum(1 for x in entries if isinstance(x,dict) and x.get('enabled') is not False) if isinstance(entries,list) else 0
+    return min(MAX_WORKERS,count) if count else 2
+def _delegated(plan,limit):
     tasks=plan.get('delegate')
-    if not isinstance(tasks,list) or len(tasks)>2 or any(not isinstance(x,str) or len(x)>4000 for x in tasks):raise ValueError('Invalid hybrid delegation plan')
-    if not tasks:
-        return _decode_block(plan,d)
+    if not isinstance(tasks,list) or len(tasks)>limit or any(not isinstance(x,str) or len(x)>40000 for x in tasks):raise ValueError('Invalid hybrid delegation plan')
+    return tasks
+def _run_workers(d,tasks,usage):
     if isinstance(usage,dict):usage.pop('actual_model',None)
     results=['']*len(tasks)
     def run_worker(index,task):
@@ -734,7 +898,7 @@ def hybrid(d,usage=None,model_override=None,effort=None):
             result=pool(wd,usage=worker_usage)
             return index,result,worker_usage,None
         except Exception as ex:return index,None,worker_usage,ex
-    with ThreadPoolExecutor(max_workers=min(2,len(tasks)) or 1) as executor:
+    with ThreadPoolExecutor(max_workers=len(tasks)) as executor:
         futures=[executor.submit(run_worker,i,task) for i,task in enumerate(tasks)]
         for future in as_completed(futures):
             index,result,worker_usage,error=future.result()
@@ -746,7 +910,51 @@ def hybrid(d,usage=None,model_override=None,effort=None):
                 if isinstance(usage,dict):usage['workers_completed']+=1
                 results[index]=result.get('text','') if result['type']=='text' else json.dumps(result)
             else:results[index]='Worker failed. No findings available.'
-    follow='Coordinator: answer the original request, using the Luna worker findings when present. Preserve Claude client tools: request one listed tool if needed, otherwise provide final text.\nInitial coordinator answer (if any): '+str(plan.get('text',''))+'\nOriginal request:\n'+json.dumps({k:d.get(k) for k in ('system','messages','tools')},ensure_ascii=False)+'\nWorker findings:\n'+json.dumps(results,ensure_ascii=False)
+    return results
+def hybrid(d,usage=None,model_override=None,effort=None):
+    if isinstance(usage,dict):
+        if type(usage.get('workers_started')) is not int:usage['workers_started']=0
+        if type(usage.get('workers_completed')) is not int:usage['workers_completed']=0
+    binary=codex_ready()
+    limit=worker_limit()
+    selection=hybrid_models()
+    model=model_override or selection['selected'] or None
+    schema,base_prompt=request_prompt(d)
+    schema['properties']['delegate']={'type':'array','items':{'type':'string'},'maxItems':limit}
+    schema['required'].append('delegate')
+    prompt=(f'You coordinate up to {limit} independent read-only subtasks that run in parallel. If the work splits up, return one entry per subtask in delegate '
+            'with empty text and tool and arguments="{}". Workers see neither this request nor any files, so put all text and context a subtask needs into its entry. '
+            'Otherwise return delegate=[] and directly '
+            'give the final answer or request a client tool as follows. '+base_prompt)
+    follow_rules='Coordinator: answer the original request, using the Luna worker findings when present. Preserve Claude client tools: request one listed tool if needed, otherwise provide final text.'
+    def finish(thread,plan,observed):
+        tasks=_delegated(plan,limit)
+        if not tasks:return _decode_block(plan,d)
+        results=_run_workers(d,tasks,usage)
+        final={}
+        try:result=thread.ask(follow_rules+' Return delegate=[].\nWorker findings:\n'+json.dumps(results,ensure_ascii=False),schema,effort,final)
+        finally:
+            _merge_usage(observed,final)
+            if isinstance(usage,dict):usage['reply_usage']=final
+        return _decode_block(result,d)
+    try:return session_call(_codex_identity(),[binary],_codex_env(),'hybrid',d,schema,prompt,usage,model,effort,finish)
+    except SessionUnavailable:pass
+    with resolved_tempdir() as tmp:
+        tmp=Path(tmp)
+        s=tmp/'schema.json';dump(s,schema);out=tmp/'result'
+        env=_codex_env()
+        args=[binary,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only']
+        if model is not None:args.extend(['-m',model])
+        if effort is not None:args.extend(['-c','model_reasoning_effort='+effort])
+        args.extend(['--output-schema',str(s),'--output-last-message',str(out),'-'])
+        p,observed=_run_json_usage(args,input=prompt.encode(),cwd=tmp,env=env,timeout=120)
+        _merge_usage(usage,observed)
+        if p.returncode:raise ValueError('Hybrid coordinator failed. Check Codex CLI and its login.')
+        plan=json.loads(out.read_text())
+    tasks=_delegated(plan,limit)
+    if not tasks:return _decode_block(plan,d)
+    results=_run_workers(d,tasks,usage)
+    follow=follow_rules+'\nInitial coordinator answer (if any): '+str(plan.get('text',''))+'\nOriginal request:\n'+json.dumps({k:d.get(k) for k in ('system','messages','tools')},ensure_ascii=False)+'\nWorker findings:\n'+json.dumps(results,ensure_ascii=False)
     final_usage={}
     try:
         return codex_call(d,binary,follow,usage=final_usage,model=model,effort=effort)
@@ -764,14 +972,23 @@ def pool_ready():
         return binary
     except FileNotFoundError as ex:raise ValueError('Codex Pool configuration is missing. Set up CodexPool and keep "Start on main" turned off.') from ex
 def pool_models():return hybrid_models()['models']
-def pool(d,usage=None):
+def pool_request(d,usage=None,model='gpt-6-luna',effort=None):
+    binary=pool_ready();schema,prompt=request_prompt(d);identity=('pool',str(POOL_ROOT))
+    env=_codex_env('default');env['CODEXPOOL_ROOT']=str(POOL_ROOT)
+    try:return session_call(identity,[binary],env,'pool-only',d,schema,prompt,usage,model,effort,lambda thread,result,observed:_decode_block(result,d))
+    except (SessionUnavailable,TurnFailed):
+        SESSIONS.discard(identity)
+        return pool(d,usage,model=model,effort=effort)
+def pool(d,usage=None,model='gpt-6-luna',effort=None):
     binary=pool_ready()
     schema,prompt=request_prompt(d)
     with resolved_tempdir(prefix='claude-pool-') as tmp_name:
         tmp=tmp_name
         s=Path(tmp)/'schema.json';dump(s,schema)
         out=Path(tmp)/'result'
-        args=[binary,'exec','--json','-s','read-only','--ephemeral','--skip-git-repo-check','-m','gpt-6-luna','--output-schema',str(s),'--output-last-message',str(out),'-']
+        args=[binary,'exec','--json','-s','read-only','--ephemeral','--skip-git-repo-check','-m',model]
+        if effort is not None:args.extend(['-c','model_reasoning_effort='+effort])
+        args.extend(['--output-schema',str(s),'--output-last-message',str(out),'-'])
         env=os.environ.copy()
         env['CODEXPOOL_ROOT']=str(POOL_ROOT)
         for k in ('OPENAI_API_KEY','CODEX_API_KEY','ANTHROPIC_API_KEY'):env.pop(k,None)
@@ -876,7 +1093,7 @@ class Handler(BaseHTTPRequestHandler):
                 for x in ids:
                     item=dict(id=x,type='model',display_name=labels.get(x,x))
                     route=routes.get(x) if isinstance(routes,dict) else None
-                    if isinstance(route,list) and len(route)==2 and route[0] in ('deepseek','codex','pool','claude'):
+                    if isinstance(route,list) and len(route)==2 and route[0] in ROUTE_PROVIDERS:
                         item['reasoning_efforts']=model_reasoning_efforts(route[0],route[1])
                     data.append(item)
                 return self.reply(200,dict(data=data,has_more=False))
@@ -894,7 +1111,7 @@ class Handler(BaseHTTPRequestHandler):
                 requested=d.get('model');c=config()
                 if not isinstance(requested,str) or requested not in c.get('all_routes',{}):raise ValueError('Unknown or disabled model: '+str(requested))
                 all_route=c.get('all_routes',{}).get(requested)
-                if not isinstance(all_route,list) or len(all_route)!=2 or all_route[0] not in ('deepseek','codex','pool','claude') or not isinstance(all_route[1],str):raise ValueError('Unknown route for model: '+str(requested))
+                if not isinstance(all_route,list) or len(all_route)!=2 or all_route[0] not in ROUTE_PROVIDERS or not isinstance(all_route[1],str):raise ValueError('Unknown route for model: '+str(requested))
                 provider,actual=all_route
                 requested_effort=d.pop('router_effort',None)
                 if requested_effort is not None:
@@ -925,6 +1142,7 @@ class Handler(BaseHTTPRequestHandler):
                     failure=False;return
                 if provider=='codex':name='Codex'
                 elif provider=='pool':name='Codex with Pool'
+                elif provider=='pool-only':name='Pool only'
                 else:name='Claude Code'
             if path.startswith('/deepseek'):
                 key=config()['deepseek_key']
@@ -948,7 +1166,7 @@ class Handler(BaseHTTPRequestHandler):
             meter={'input':0,'output':0,'measured':False}
             if all_route:
                 provider,actual=all_route
-                block=hybrid(d,meter,model_override=actual,effort=requested_effort) if provider=='pool' else claude(d,meter,limits,model=actual,effort=requested_effort) if provider=='claude' else codex_call(d,codex_ready(),usage=meter,model=actual,effort=requested_effort)
+                block=hybrid(d,meter,model_override=actual,effort=requested_effort) if provider=='pool' else pool_request(d,meter,model=actual,effort=requested_effort) if provider=='pool-only' else claude(d,meter,limits,model=actual,effort=requested_effort) if provider=='claude' else codex_request(d,codex_ready(),usage=meter,model=actual,effort=requested_effort)
             else:block=claude(d,meter,limits) if path.startswith('/claude') else pool(d,meter) if path.startswith('/pool') else hybrid(d,meter) if path.startswith('/hybrid') else codex(d,meter)
             if meter['measured']:observed=meter
             reply_usage=meter.get('reply_usage',meter)
@@ -973,6 +1191,7 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(observed,dict) and observed.get('measured') is True:
                     if type(observed.get('input')) is int:activity['input']=observed['input']
                     if type(observed.get('output')) is int:activity['output']=observed['output']
+                    if type(observed.get('cached')) is int:activity['cached']=observed['cached']
                 for key in ('workers_started','workers_completed'):
                     activity[key]=meter.get(key,0)
                 activity.update(error=bool(failure),duration_ms=max(0,int((time.monotonic()-started)*1000)),timestamp=int(time.time()))
@@ -1006,6 +1225,9 @@ if __name__=='__main__':
     elif sys.argv[1]=='selected-model':print(selected_model())
     elif sys.argv[1]=='stats':print(json.dumps(usage_data(),ensure_ascii=False))
     elif sys.argv[1]=='stats-refresh':print(json.dumps(refresh_usage(),ensure_ascii=False))
+    elif sys.argv[1]=='limits-refresh':print(json.dumps(refresh_limits(),ensure_ascii=False))
+    elif sys.argv[1]=='account-add' and len(sys.argv)==3:print(json.dumps(add_account(sys.argv[2]),ensure_ascii=False))
+    elif sys.argv[1] in ('account-select','account-remove') and len(sys.argv)==4:print(json.dumps((select_account if sys.argv[1]=='account-select' else remove_account)(sys.argv[2],sys.argv[3]),ensure_ascii=False))
     elif sys.argv[1]=='refresh-catalog':print(json.dumps(refresh_catalog(),ensure_ascii=False))
     elif sys.argv[1]=='hybrid-models':print(json.dumps(hybrid_models(),ensure_ascii=False))
     elif sys.argv[1]=='set-hybrid-model':

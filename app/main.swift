@@ -25,6 +25,8 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     }
     private var statsTimer: Timer?
     private var statsLoadInProgress = false
+    private var limitsLoadInProgress = false
+    private var limitsLoaded = Date.distantPast
     private let backgroundMode = CommandLine.arguments.contains("--background")
     private let showDockKey = "RouterShowDockIcon"
 
@@ -126,6 +128,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         gatewayLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let overview = NSView()
         overview.addSubview(usageView)
+        usageView.onAccountAction = { [weak self] in self?.changeAccount($0) }
         usageView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             overview.widthAnchor.constraint(equalToConstant: 768), overview.heightAnchor.constraint(equalToConstant: 472),
@@ -212,6 +215,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         app.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         loadStats()
+        refreshLimits()
         startStatsTimer()
     }
     @objc private func quit(_ sender: Any?) { app.terminate(nil) }
@@ -235,11 +239,56 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func refreshLimits() {
+        guard !limitsLoadInProgress, !actionInProgress, Date().timeIntervalSince(limitsLoaded) > 60 else { return }
+        limitsLoadInProgress = true
+        runReadOnlyCommand("limits-refresh") { [weak self] _ in
+            self?.limitsLoadInProgress = false
+            self?.limitsLoaded = Date()
+            self?.loadStats()
+        }
+    }
+
+    private func changeAccount(_ action: AccountAction) {
+        guard !actionInProgress else { setStatus("Working", detail: "Please wait a moment."); return }
+        let service = action.provider == "codex" ? "Codex" : "Claude"
+        switch action.kind {
+        case .select:
+            runAccount(["account-select", action.provider, action.account], status: "Switching account…", detail: "", success: "\(service) now uses \(action.title).")
+        case .add:
+            confirm("Add a \(service) account", detail: "Your browser opens the sign-in page. Choose the account or workspace you want the Router to use. Your current login stays as it is.") { [weak self] in
+                self?.runAccount(["account-add", action.provider], status: "Waiting for sign-in…", detail: "Finish it in your browser.", success: "The new \(service) account is active.")
+            }
+        case .remove:
+            confirm("Remove \(action.title)?", detail: "This signs the Router out of this account and deletes its local login. You can add it again later.") { [weak self] in
+                self?.runAccount(["account-remove", action.provider, action.account], status: "Removing account…", detail: "", success: "Account removed.")
+            }
+        }
+    }
+
+    private func runAccount(_ arguments: [String], status: String, detail: String, success: String) {
+        actionInProgress = true
+        setStatus(status, detail: detail)
+        runReadOnlyCommand(arguments[0], arguments: Array(arguments.dropFirst())) { [weak self] result in
+            guard let self else { return }
+            self.actionInProgress = false
+            switch result {
+            case .success(let raw):
+                self.limitsLoaded = Date()
+                self.usageView.render(raw)
+                self.setStatus("Done", detail: success)
+            case .failure(let error):
+                self.setStatus("Account not changed", detail: self.conciseError(error.localizedDescription, fallback: "Unknown error"))
+            }
+        }
+    }
+
     private func startStatsTimer() {
         guard statsTimer == nil else { return }
         statsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self, self.window.isVisible, !self.actionInProgress else { return }
             self.loadStats()
+            self.refreshLimits()
             self.refreshGatewayStatus()
         }
     }
@@ -422,9 +471,10 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func runReadOnlyCommand(_ mode: String, input: Data? = nil, completion: @escaping (Result<String, Error>) -> Void) {
+    private func runReadOnlyCommand(_ mode: String, arguments: [String] = [], input: Data? = nil, completion: @escaping (Result<String, Error>) -> Void) {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let process = self?.configuredProcess(mode) else { DispatchQueue.main.async { completion(.failure(NSError(domain: "Router", code: 1, userInfo: [NSLocalizedDescriptionKey: "router.py is missing from the app bundle."]))) }; return }
+            process.arguments?.append(contentsOf: arguments)
             let pipe = Pipe(); process.standardOutput = pipe; process.standardError = pipe
             let source = input.map { _ in Pipe() }
             if let source { process.standardInput = source }

@@ -1,0 +1,145 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import isolated_home
+import codex_sessions
+import router as r
+
+FAKE = '''#!{python}
+import json,os,sys
+log=open(os.environ['FAKE_LOG'],'a')
+total={{}};count=0
+def send(x):print(json.dumps(x),flush=True)
+for line in sys.stdin:
+    d=json.loads(line);m=d.get('method')
+    if 'id' not in d:continue
+    if m=='initialize':send({{'id':d['id'],'result':{{}}}})
+    elif m=='thread/start':
+        count+=1;t=f'{{os.getpid()}}-{{count}}';total[t]=0
+        log.write(json.dumps({{'start':t,'params':d['params']}})+'\\n');log.flush()
+        send({{'id':d['id'],'result':{{'thread':{{'id':t}},'model':'m'}}}})
+    elif m=='thread/unsubscribe':send({{'id':d['id'],'result':{{}}}})
+    elif m=='turn/start':
+        p=d['params'];t=p['threadId'];text=p['input'][0]['text']
+        log.write(json.dumps({{'turn':t,'text':text,'effort':p.get('effort')}})+'\\n');log.flush()
+        send({{'id':d['id'],'result':{{'turn':{{'id':'x'}}}}}})
+        if 'CRASH' in text:sys.exit(1)
+        total[t]+=100
+        send({{'method':'thread/tokenUsage/updated','params':{{'threadId':t,'turnId':'x','tokenUsage':{{'total':{{'inputTokens':total[t],'outputTokens':total[t]//10,'cachedInputTokens':total[t]-100}},'last':{{}}}}}}}})
+        failed='FAIL' in text and (total[t]>100 or 'ALWAYS' in text)
+        plan='SPLIT' in text and 'Worker findings' not in text
+        reply={{'text':'ok','tool':'','arguments':'{{}}','delegate':['a','b','c'] if plan else []}}
+        if 'TOOL' in text:reply.update(text='',tool='Read')
+        send({{'method':'item/completed','params':{{'threadId':t,'turnId':'x','item':{{'type':'agentMessage','id':'i','text':json.dumps(reply)}}}}}})
+        send({{'method':'turn/completed','params':{{'threadId':t,'turn':{{'id':'x','items':[],'status':'failed' if failed else 'completed','error':{{'message':'usage limit'}} if failed else None}}}}}})
+'''
+
+
+def user(text):
+    return {'role': 'user', 'content': [{'type': 'text', 'text': text}]}
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.log = root / 'log'
+        self.binary = root / 'codex'
+        self.binary.write_text(FAKE.format(python=sys.executable))
+        self.binary.chmod(0o700)
+        sessions = codex_sessions.Sessions()
+        self.sessions = sessions
+        self.addCleanup(sessions.close)
+        for context in (patch.object(r, 'SESSIONS', sessions), patch.dict(os.environ, {'FAKE_LOG': str(self.log)}),
+                        patch.multiple(r, STATE=root / 'state', CONFIG=root / 'state/config.json')):
+            context.__enter__()
+            self.addCleanup(context.__exit__, None, None, None)
+
+    def ask(self, messages, system='rules', tools=(), usage=None, effort=None, model='m'):
+        return r.codex_request({'system': system, 'messages': messages, 'tools': list(tools)}, str(self.binary), usage=usage, model=model, effort=effort)
+
+    def events(self, kind):
+        return [x for x in map(json.loads, self.log.read_text().splitlines()) if kind in x]
+
+    def test_follow_up_sends_only_new_entries(self):
+        tools = [{'name': 'Read', 'input_schema': {}}]
+        first = [user('FIRST TOOL')]
+        reply = self.ask(first, tools=tools)
+        usage = {}
+        follow = [{**first[0], 'content': [{**first[0]['content'][0], 'cache_control': {'type': 'ephemeral'}}]},
+                  {'role': 'assistant', 'content': [reply]},
+                  {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': reply['id'], 'content': 'RESULT'}]}]
+        self.assertEqual(self.ask(follow, tools=tools, usage=usage, effort='high')['text'], 'ok')
+        self.assertEqual(len(self.events('start')), 1)
+        text = self.events('turn')[1]['text']
+        self.assertIn('RESULT', text)
+        self.assertNotIn('FIRST', text)
+        self.assertNotIn('tool_use"', text)
+        self.assertNotIn('replacement_system', text)
+        self.assertEqual(self.events('turn')[1]['effort'], 'high')
+        self.assertEqual(usage, {'input': 100, 'output': 10, 'cached': 100, 'measured': True})
+
+    def test_changed_tools_and_system_are_sent_as_updates(self):
+        self.ask([user('one')], tools=[{'name': 'A'}, {'name': 'B'}])
+        self.ask([user('one'), {'role': 'assistant', 'content': 'ok'}, user('two')], system='new rules', tools=[{'name': 'A'}, {'name': 'C'}])
+        update = json.loads(self.events('turn')[1]['text'][len(codex_sessions.CONTINUE):])
+        self.assertEqual(update['messages'], [{'role': 'user', 'content': {'type': 'text', 'text': 'two'}}])
+        self.assertEqual(update['added_or_changed_tools'], [{'name': 'C'}])
+        self.assertEqual(update['removed_tools'], ['B'])
+        self.assertEqual(update['replacement_system'][0]['text'], 'new rules')
+
+    def test_edited_history_other_model_and_repeat_start_over(self):
+        self.ask([user('one')])
+        self.ask([user('edited'), user('two')])
+        self.ask([user('one')])
+        self.ask([user('one'), user('two')], model='other')
+        self.assertEqual(len(self.events('start')), 4)
+
+    def test_failed_follow_up_retries_with_the_whole_request(self):
+        self.ask([user('one')])
+        self.assertEqual(self.ask([user('one'), user('FAIL')])['text'], 'ok')
+        self.assertEqual(len(self.events('start')), 2)
+        self.assertIn('one', self.events('turn')[2]['text'])
+
+    def test_failed_first_turn_reports_the_reason(self):
+        with patch.object(r, 'codex_call') as fallback, self.assertRaisesRegex(ValueError, 'usage limit'):
+            self.ask([user('FAIL ALWAYS')])
+        fallback.assert_not_called()
+
+    def test_stopped_server_falls_back_to_a_single_run(self):
+        with patch.object(r, 'codex_call', return_value={'type': 'text', 'text': 'single'}):
+            self.assertEqual(self.ask([user('CRASH')])['text'], 'single')
+        self.assertEqual(self.ask([user('one')])['text'], 'ok')
+
+    def test_threads_are_private_and_read_only(self):
+        self.ask([user('one')])
+        params = self.events('start')[0]['params']
+        self.assertEqual((params['ephemeral'], params['sandbox'], params['approvalPolicy']), (True, 'read-only', 'never'))
+
+    def test_hybrid_plans_and_answers_in_one_thread(self):
+        usage = {}
+        with patch.object(r, 'codex_ready', return_value=str(self.binary)), patch.object(r, 'worker_limit', return_value=5), \
+             patch.object(r, 'pool', return_value={'type': 'text', 'text': 'FOUND'}) as pool:
+            result = r.hybrid({'messages': [user('SPLIT')], 'tools': []}, usage, model_override='m')
+        self.assertEqual(result['text'], 'ok')
+        self.assertEqual(pool.call_count, 3)
+        self.assertEqual(len(self.events('start')), 1)
+        self.assertEqual(self.events('turn')[1]['text'].count('FOUND'), 3)
+        self.assertEqual((usage['input'], usage['workers_completed'], usage['reply_usage']['input']), (200, 3, 100))
+
+    def test_pool_failure_moves_to_another_account(self):
+        with patch.object(r, 'pool_ready', return_value=str(self.binary)), patch.object(r, 'pool', return_value={'type': 'text', 'text': 'rotated'}) as pool:
+            self.assertEqual(r.pool_request({'messages': [user('FAIL ALWAYS')]})['text'], 'rotated')
+        pool.assert_called_once()
+        self.assertEqual(self.sessions.servers, {})
+
+
+if __name__ == '__main__':
+    unittest.main()

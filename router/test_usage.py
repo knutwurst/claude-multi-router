@@ -14,9 +14,9 @@ class UsageTests(unittest.TestCase):
     self.assertEqual(r._body_usage(b'data: {"usage":{"input_tokens":3,"output_tokens":2}}\n\n'),{'input':3,'output':2,'measured':True})
     self.assertIsNone(r._body_usage(b'{"content":[]}'))
  def test_cache_input_included_once_and_codex_cached_breakdown_not_added(self):
-    self.assertEqual(r._body_usage(b'{"usage":{"input_tokens":20,"cache_read_input_tokens":8,"cache_creation_input_tokens":3,"output_tokens":4}}'),{'input':31,'output':4,'measured':True})
+    self.assertEqual(r._body_usage(b'{"usage":{"input_tokens":20,"cache_read_input_tokens":8,"cache_creation_input_tokens":3,"output_tokens":4}}'),{'input':31,'output':4,'measured':True,'cached':8})
     value=r._event_usage(b'{"type":"turn.completed","usage":{"input_tokens":132184,"cached_input_tokens":120000,"output_tokens":201}}')
-    self.assertEqual(value,{'input':132184,'output':201,'measured':True})
+    self.assertEqual(value,{'input':132184,'output':201,'measured':True,'cached':120000})
  def test_partial_json_usage_does_not_invent_missing_side(self):
     self.assertIsNone(r._body_usage(b'{"usage":{"input_tokens":9}}'))
     self.assertIsNone(r._event_usage(b'{"type":"turn.completed","usage":{"output_tokens":2}}'))

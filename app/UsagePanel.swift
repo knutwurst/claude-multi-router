@@ -1,6 +1,21 @@
 import AppKit
 import CoreFoundation
 
+final class AccountAction: NSObject {
+    enum Kind { case select, add, remove }
+    let kind: Kind
+    let provider: String
+    let account: String
+    let title: String
+
+    init(kind: Kind, provider: String, account: String, title: String) {
+        self.kind = kind
+        self.provider = provider
+        self.account = account
+        self.title = title
+    }
+}
+
 private final class CardContent: NSView { override var isFlipped: Bool { true } }
 
 final class UsageOverview: NSView {
@@ -15,12 +30,22 @@ final class UsageOverview: NSView {
 
     override var isFlipped: Bool { true }
 
+    var onAccountAction: ((AccountAction) -> Void)?
+    private let poolServices = ["Codex with Pool", "Pool only"]
+    private var accounts: [String: Any] = [:]
+    private let resetFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_GB")
+        formatter.dateFormat = "d MMM, HH:mm"
+        return formatter
+    }()
     private var lastSnapshot = ""
     func render(_ raw: String) {
         guard raw != lastSnapshot else { return }
         guard let data = raw.data(using: .utf8),
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         lastSnapshot = raw
+        accounts = object["accounts"] as? [String: Any] ?? [:]
         subviews.forEach { $0.removeFromSuperview() }
         let since = object["since"] as? String ?? ""
         if !since.isEmpty {
@@ -51,6 +76,15 @@ final class UsageOverview: NSView {
             if (value["name"] as? String) == "Codex Pool" { value["name"] = "Codex with Pool" }
             return value
         }
+        let poolRows = rows.filter { poolServices.contains($0["name"] as? String ?? "") }
+        if var pool = poolRows.first, let index = rows.firstIndex(where: { poolServices.contains($0["name"] as? String ?? "") }) {
+            for row in poolRows.dropFirst() {
+                for key in ["input", "output", "requests", "errors", "measured"] { pool[key] = sum(pool[key], row[key]) }
+            }
+            pool["name"] = "Codex with Pool"
+            rows.removeAll { poolServices.contains($0["name"] as? String ?? "") }
+            rows.insert(pool, at: min(index, rows.count))
+        }
         let proIndex = rows.firstIndex { ($0["name"] as? String) == "Claude Pro" }
         let codeIndex = rows.firstIndex { ($0["name"] as? String) == "Claude Code" }
         guard proIndex != nil || codeIndex != nil else { return rows }
@@ -76,7 +110,7 @@ final class UsageOverview: NSView {
         let result = baseCard(frame: frame)
         let content = CardContent(frame: NSRect(x: 12, y: 9, width: frame.width - 24, height: frame.height - 18))
         result.addSubview(content)
-        let symbols = ["Claude": "sparkles", "Codex": "chevron.left.forwardslash.chevron.right", "Codex with Pool": "person.3", "DeepSeek": "water.waves"]
+        let symbols = ["Claude": "sparkles", "Codex": "chevron.left.forwardslash.chevron.right", "Codex with Pool": "person.3", "Pool only": "person.2", "DeepSeek": "water.waves"]
         let icon = NSImageView(frame: NSRect(x: 0, y: 0, width: 17, height: 17))
         icon.image = NSImage(systemSymbolName: symbols[name] ?? "circle.grid.2x2", accessibilityDescription: name)
         icon.contentTintColor = .secondaryLabelColor
@@ -95,8 +129,9 @@ final class UsageOverview: NSView {
         details.textColor = .secondaryLabelColor
         details.frame = NSRect(x: 0, y: 80, width: content.bounds.width, height: 15)
         content.addSubview(details)
-        let service = activityService(for: name)
-        let events = activity.filter { ($0["service"] as? String) == service }
+        if let provider = ["Claude": "claude", "Codex": "codex"][name] { accountButton(provider, in: content) }
+        let names = name == "Codex with Pool" ? poolServices : [activityService(for: name)]
+        let events = activity.filter { names.contains($0["service"] as? String ?? "") }
         if let latest = events.first {
             let requested = clean(latest["requested_model"] as? String)
             let actual = clean(latest["actual_model"] as? String)
@@ -116,6 +151,7 @@ final class UsageOverview: NSView {
                 let completed = number(latest["workers_completed"]) ?? 0
                 runText += started == 0 ? "  ·  No Luna workers" : "  ·  Luna workers: \(completed) of \(started) succeeded"
             }
+            if let cached = cachedText(latest) { runText += "  ·  \(cached)" }
             let runLabel = NSTextField(labelWithString: runText)
             runLabel.font = .systemFont(ofSize: 10)
             runLabel.textColor = .secondaryLabelColor
@@ -129,16 +165,16 @@ final class UsageOverview: NSView {
                 let failed = (event["error"] as? Bool) == true ? " · Error" : ""
                 let workers = name == "Codex with Pool" ? " · Luna \(text(event["workers_completed"]))/\(text(event["workers_started"]))" : ""
                 let tokens = " · In \(text(event["input"])) / Out \(text(event["output"]))"
-                return "\(date) · \(actual) (requested: \(req)) · \(ms)\(workers)\(tokens)\(failed)"
+                let cached = cachedText(event).map { " · \($0)" } ?? ""
+                return "\(date) · \(actual) (requested: \(req)) · \(ms)\(workers)\(tokens)\(cached)\(failed)"
             }.joined(separator: "\n")
         }
-        if name == "Claude", let limits = row["limits"] as? [[String: Any]] {
+        if name == "Claude" || name == "Codex", let limits = row["limits"] as? [[String: Any]] {
             for (index, item) in limits.prefix(2).enumerated() {
                 guard let label = item["label"] as? String, let percent = item["usedPercent"] as? Double else { continue }
-                let reset = (item["resetAt"] as? Double).map {
-                    Date(timeIntervalSince1970: $0).formatted(date: .numeric, time: .shortened)
-                } ?? "—"
-                quotaLine(label + " · Reset " + reset, percent, x: 0, y: 132 + Double(index) * 31, width: content.bounds.width, in: content)
+                let known = item["resetUnknown"] as? Bool != true
+                let reset = known ? (item["resetAt"] as? Double).map { " · resets " + resetFormatter.string(from: Date(timeIntervalSince1970: $0)) } ?? "" : ""
+                quotaLine(label + reset, percent, x: 0, y: 132 + Double(index) * 31, width: content.bounds.width, in: content)
             }
         }
         if name == "DeepSeek", let balance = row["quota"] as? String, !balance.isEmpty {
@@ -148,6 +184,48 @@ final class UsageOverview: NSView {
             content.addSubview(label)
         }
         return result
+    }
+
+    private func accountButton(_ provider: String, in content: NSView) {
+        guard let known = accounts[provider] as? [String: Any], let items = known["items"] as? [[String: Any]] else { return }
+        let selected = known["selected"] as? String
+        let popup = NSPopUpButton(frame: NSRect(x: 92, y: -4, width: content.bounds.width - 92, height: 24), pullsDown: false)
+        popup.controlSize = .small
+        popup.font = .systemFont(ofSize: 11)
+        popup.setAccessibilityLabel("Account for \(provider)")
+        popup.toolTip = "Account the Router uses for this service"
+        (popup.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
+        let menu = NSMenu()
+        func add(_ title: String, _ action: AccountAction) {
+            let item = NSMenuItem(title: title, action: #selector(accountSelected(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action
+            menu.addItem(item)
+        }
+        for item in items {
+            guard let id = item["id"] as? String, let title = item["title"] as? String else { continue }
+            add(title, AccountAction(kind: .select, provider: provider, account: id, title: title))
+        }
+        menu.addItem(.separator())
+        add("Add account…", AccountAction(kind: .add, provider: provider, account: "", title: ""))
+        if let current = items.first(where: { $0["id"] as? String == selected }), selected != "default", let title = current["title"] as? String {
+            add("Remove this account…", AccountAction(kind: .remove, provider: provider, account: selected ?? "", title: title))
+        }
+        popup.menu = menu
+        popup.selectItem(at: items.firstIndex { $0["id"] as? String == selected } ?? 0)
+        content.addSubview(popup)
+    }
+
+    @objc private func accountSelected(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? AccountAction else { return }
+        redraw()
+        onAccountAction?(action)
+    }
+
+    func redraw() {
+        let snapshot = lastSnapshot
+        lastSnapshot = ""
+        render(snapshot)
     }
 
     private func baseCard(frame: NSRect) -> NSView {
@@ -208,16 +286,20 @@ final class UsageOverview: NSView {
         parent.addSubview(track)
         let fill = NSView(frame: NSRect(x: 0, y: 0, width: width * percent / 100, height: 6))
         fill.wantsLayer = true
-        fill.layer?.backgroundColor = NSColor.systemPurple.cgColor
+        fill.layer?.backgroundColor = (percent >= 90 ? NSColor.systemRed : NSColor.systemPurple).cgColor
         fill.layer?.cornerRadius = 3
         track.addSubview(fill)
     }
 
     private func number(_ value: Any?) -> Int? { guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }; return n.intValue }
+    private func cachedText(_ event: [String: Any]) -> String? {
+        guard let cached = number(event["cached"]), let input = number(event["input"]), input > 0 else { return nil }
+        return "\(min(100, cached * 100 / input))% of input cached"
+    }
     private func sum(_ lhs: Any?, _ rhs: Any?) -> Int? { guard let a = number(lhs), let b = number(rhs) else { return number(lhs) ?? number(rhs) }; return a + b }
     private func text(_ value: Any?) -> String { number(value).map(format) ?? "—" }
-    private func format(_ value: Int) -> String { value.formatted(.number) }
-    private func percentText(_ fraction: Double) -> String { let p = min(100, max(0, fraction * 100)); if p > 0 && p < 0.01 { return "<0.01%" }; if p < 100 && p >= 99.995 { return "99.99%" }; let n = (p > 0 && p < 1) || (p > 99 && p < 100) ? 2 : 0; return "\(p.formatted(.number.precision(.fractionLength(n...2))))%" }
+    private func format(_ value: Int) -> String { value.formatted(.number.locale(Locale(identifier: "en_US"))) }
+    private func percentText(_ fraction: Double) -> String { let p = min(100, max(0, fraction * 100)); if p > 0 && p < 0.01 { return "<0.01%" }; if p < 100 && p >= 99.995 { return "99.99%" }; let n = (p > 0 && p < 1) || (p > 99 && p < 100) ? 2 : 0; return "\(p.formatted(.number.precision(.fractionLength(n...2)).locale(Locale(identifier: "en_US"))))%" }
     private func clean(_ value: String?) -> String? { guard let value else { return nil }; let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? nil : trimmed }
     private func activityService(for name: String) -> String { name == "Claude" ? "Claude Code" : name }
 }

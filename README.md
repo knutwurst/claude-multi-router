@@ -79,7 +79,13 @@ The dashboard counts requests, errors and tokens per service. "Unconfirmed" mean
 
 The gateway listens on `127.0.0.1` and requires its token. It sends your prompt, chat history and tool results to the service you choose. With Codex Pool, a rotation can send the same request again through another account.
 
-"Codex with Pool" can split a request into up to two read-only tasks for `gpt-6-luna` workers. Simple requests run without workers.
+"Codex with Pool" runs on your main Codex account. The coordinator can split a request into parallel read-only tasks for `gpt-6-luna` pool workers, at most one per enabled pool account and never more than 16. Simple requests run without workers. When it delegates, the main account handles two calls: the plan and the final answer.
+
+The Router keeps Codex chats open in memory and sends only the new messages, so Codex can serve the earlier part from its prompt cache. The first request of a chat costs the full input. The same applies after you switch the model, service or account, edit earlier messages, compact the chat, restart the Router or pause for more than an hour. The app shows the cached share of the latest request on each card.
+
+The Claude and Codex cards show the 5-hour and 7-day limits and refresh them every minute while the window is open. The menu on each card picks the account the Router uses. "Add account…" opens the sign-in page in your browser and stores that login in its own folder, so your existing Claude Code and Codex logins stay as they are. To use a second ChatGPT workspace, add an account and choose the workspace during sign-in.
+
+"Pool only" skips the main account and sends the whole request through `codex-pool`. The app lists the Luna models here, because free ChatGPT accounts in the pool reject the larger ones.
 
 The gateway supports `POST /v1/messages`. Codex and Claude Code replies arrive in one piece. I have not confirmed image support.
 

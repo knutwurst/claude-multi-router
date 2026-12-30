@@ -40,13 +40,17 @@ class VisibilityTests(unittest.TestCase):
         self.hide(['claude'])
         self.claude.assert_not_called()
         self.assertNotIn('claude', [provider for provider, _ in r.config()['all_routes'].values()])
-        self.assertEqual({provider for provider, _ in self.routes()}, {'deepseek', 'codex', 'pool'})
+        self.assertEqual({provider for provider, _ in self.routes()}, {'deepseek', 'codex', 'pool', 'pool-only'})
 
     def test_only_pool_and_reenable(self):
-        self.hide(['claude', 'codex', 'deepseek'])
+        self.hide(['claude', 'codex', 'deepseek', 'pool-only'])
         self.assertEqual(self.routes(), [['pool', 'gpt-a-sol'], ['pool', 'gpt-b-luna']])
         self.hide()
-        self.assertEqual({provider for provider, _ in self.routes()}, {'deepseek', 'codex', 'pool', 'claude'})
+        self.assertEqual({provider for provider, _ in self.routes()}, {'deepseek', 'codex', 'pool', 'pool-only', 'claude'})
+
+    def test_pool_only_lists_luna_models(self):
+        self.hide(['claude', 'codex', 'deepseek', 'pool'])
+        self.assertEqual(self.routes(), [['pool-only', 'gpt-b-luna']])
 
     def test_single_model_is_hidden_for_one_provider_only(self):
         self.hide(models=['codex:gpt-b-luna', 'claude:claude-old-1'])
@@ -58,7 +62,7 @@ class VisibilityTests(unittest.TestCase):
         self.hide(['claude'])
         before = r.config()
         with self.assertRaisesRegex(ValueError, 'at least one'):
-            self.hide(['claude', 'codex', 'pool', 'deepseek'])
+            self.hide(['claude', 'codex', 'pool', 'pool-only', 'deepseek'])
         self.assertEqual(r.config(), before)
 
     def test_invalid_selection_is_rejected(self):
@@ -84,7 +88,7 @@ class VisibilityTests(unittest.TestCase):
             r.switch('all')
             self.assertTrue(self.hide(['claude', 'deepseek'])['active'])
         labels = [row['labelOverride'] for row in r.read(r.profile_files()[3])['inferenceModels']]
-        self.assertEqual(len(labels), 4)
+        self.assertEqual(len(labels), 5)
         self.assertFalse(any('Claude' in label or 'DeepSeek' in label for label in labels))
 
     def test_refresh_keeps_hidden_models_hidden(self):

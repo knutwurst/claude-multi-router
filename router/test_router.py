@@ -197,6 +197,11 @@ with open(out,"w") as f: json.dump({"text":"","tool":"Read","arguments":"{\\"pat
                 self.assertEqual(observed['args'][-1],'-')
                 self.assertIn('hello',observed['prompt'])
                 self.assertEqual([json.loads(line)['result'] for line in attempts.read_text().splitlines()],['quota_exceeded','success'])
+                self.assertFalse([arg for arg in observed['args'] if 'model_reasoning_effort' in arg])
+                r.pool({'messages':[{'role':'user','content':'hello'}],'tools':[{'name':'Read'}]},model='gpt-b-luna',effort='high')
+                observed=json.loads(capture.read_text())
+                self.assertEqual(observed['args'][observed['args'].index('-m')+1],'gpt-b-luna')
+                self.assertIn('model_reasoning_effort=high',observed['args'])
             with patch.dict(os.environ,{'PATH':test_path,'FAKE_POOL_CAPTURE':str(capture),'FAKE_POOL_ATTEMPTS':str(attempts)}):
                 with patch('urllib.request.urlopen') as u:
                     u.return_value.read.return_value=b'OK'
