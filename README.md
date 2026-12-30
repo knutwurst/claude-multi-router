@@ -52,6 +52,14 @@ Run the installer from the repository folder, then open `Claude Multi Router.app
 bash install.command
 ```
 
+macOS forgets the app's permissions after each build, such as access to external drives, because the default signature changes. To keep them, create a local signing certificate once and run the installer again:
+
+```sh
+bash app/make_signing_cert.sh
+```
+
+The script stores the certificate in your login keychain. It is valid on your Mac for 10 years and does not replace an Apple Developer ID.
+
 The script runs the router tests, builds the app and signs it ad hoc. Keep Python installed, because the app starts the gateway with it.
 
 Open the gear menu to save a DeepSeek key, start the app at login or show a Dock icon. Choose **Install Claude Code plugin…** to add or update the plugin, then run `/reload-plugins` in open sessions. The [plugin guide](plugin/README.md) lists the commands.

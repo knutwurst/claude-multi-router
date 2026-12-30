@@ -6,13 +6,17 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 from pathlib import Path
 from unittest.mock import patch
 
 import isolated_home
 import ollama
 import router as r
+
+
+TCPServer.allow_reuse_address = True
 
 
 class OllamaTests(unittest.TestCase):
@@ -45,14 +49,14 @@ class OllamaTests(unittest.TestCase):
                     running[data['model']] = '2318-01-01T00:00:00.123456789+01:00' if keep == -1 else '2026-12-30T12:00:00.123456789Z'
                 self.reply({})
 
-        server = HTTPServer(('127.0.0.1', 0), Handler)
+        server = TCPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         state = Path(tmp.name).resolve() / 'state'
-        for item in (patch.multiple(r, STATE=state, CONFIG=state / 'config.json'), patch.object(ollama, 'BASE', f'http://127.0.0.1:{server.server_port}')):
+        for item in (patch.multiple(r, STATE=state, CONFIG=state / 'config.json'), patch.object(ollama, 'BASE', f'http://127.0.0.1:{server.server_address[1]}')):
             item.start()
             self.addCleanup(item.stop)
 
@@ -98,14 +102,16 @@ class OllamaTests(unittest.TestCase):
 
 FAKE = """#!{python}
 import json, os
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         self.send_response(200); self.end_headers()
         self.wfile.write(json.dumps({{'models': [], 'env': {{k: v for k, v in os.environ.items() if k.startswith('OLLAMA_')}}}}).encode())
+TCPServer.allow_reuse_address = True
 host, port = os.environ['OLLAMA_HOST'].split(':')
-HTTPServer((host, int(port)), H).serve_forever()
+TCPServer((host, int(port)), H).serve_forever()
 """
 
 

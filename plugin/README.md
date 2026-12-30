@@ -33,7 +33,7 @@ The selected service receives the chat history, project content and tool results
 
 ## Ollama
 
-Start Ollama, or let the Claude Multi Router app start it, to see installed models as **Ollama · NAME**. The plugin talks to `127.0.0.1:11434` without the gateway, so the app does not count these requests. Tool use needs a model that supports it.
+Start Ollama, or let the Claude Multi Router app start it, to see installed models as **Ollama · NAME**. The plugin talks to `127.0.0.1:11434` without the gateway. After each answer it reports the model name, token counts and duration to the app on your Mac, so the app can show them. It does not report chat content. Tool use needs a model that supports it.
 
 Ollama reuses the part of a chat it has already read. Claude Code puts a line with a changing ID at the start of each chat, which forced Ollama to read the chat from the beginning each time. The plugin removes that line for Ollama. After each answer it asks Ollama to keep the model loaded, for 30 minutes by default. The model occupies its memory for that long. If Ollama still reads an earlier chat again, the plugin says so in the chat.
 

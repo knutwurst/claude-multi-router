@@ -11,6 +11,7 @@ import { gunzipSync } from 'node:zlib'
 const home = await mkdtemp(join(tmpdir(), 'router-cli-'))
 const requests = []
 const kept = []
+const reports = []
 const events = []
 const routes = () => requests.map(request => request.provider)
 const server = createServer(async (req, res) => {
@@ -26,6 +27,11 @@ const server = createServer(async (req, res) => {
   if (req.url === '/all/v1/models') {
     assert.equal(req.headers.authorization, 'Bearer fixture-router')
     return res.end(JSON.stringify({data: [{id: 'opaque:1', display_name: 'Fixture Pool', reasoning_efforts: ['low','medium','high']}]}))
+  }
+  if (req.url === '/ollama/usage') {
+    assert.equal(req.headers.authorization, 'Bearer fixture-router')
+    reports.push(JSON.parse(Buffer.concat(chunks)))
+    return res.end('{}')
   }
   if (req.url === '/api/generate') {
     kept.push(JSON.parse(Buffer.concat(chunks)))
@@ -167,12 +173,17 @@ try {
   await chat(['/router model opaque:1', 'plugin', '/router off', 'gateway', '/router subagent', 'delegate-once', '/router off', 'gateway again'], undefined, undefined, true)
   assert.ok(requests.length >= start + 6)
   assert.ok(routes().slice(start).every(route => route === 'opaque:1'))
-  await rm(join(dir, 'plugin.json'))
   await chat(['/router ollama fixture:local', 'local-chat', '/router load', 'local-again', '/router unload fixture:local', '/router off', 'native'])
   assert.deepEqual(routes().slice(-3), ['fixture:local', 'fixture:local', 'Claude'])
   assert.deepEqual(kept, ['30m', '30m', '30m', 0].map(keep_alive => ({ model: 'fixture:local', keep_alive })))
   for (const { body } of requests.slice(-3, -1)) assert.ok(!JSON.stringify(body.system).includes('x-anthropic-billing-header'))
   assert.equal(events.filter(line => line.includes('Ollama did not reuse its cache')).length, 1)
+  assert.deepEqual(reports.map(({ duration_ms, input, ...rest }) => rest), ['new', 'missed'].map(cache => ({ model: 'fixture:local', error: false, output: 1, cached: 0, cache })))
+  assert.ok(reports.every(report => report.duration_ms >= 0 && report.input > 10000))
+  await rm(join(dir, 'plugin.json'))
+  await chat(['/router ollama fixture:local', 'without-router'])
+  assert.equal(routes().at(-1), 'fixture:local')
+  assert.equal(reports.length, 2)
   console.log('CLI routing OK, including simulated Desktop session IDs', routes())
 } finally {
   server.close()

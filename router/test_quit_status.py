@@ -64,6 +64,25 @@ class QuitStatusTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 401)
         caught.exception.close()
 
+    def report(self, data):
+        request = urllib.request.Request(self.base + '/ollama/usage', json.dumps(data).encode(), {'Authorization': 'Bearer ' + self.server.token})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            error.close()
+            return error.code
+
+    def test_ollama_reports_reach_the_statistics(self):
+        self.assertEqual(self.report({'model': 'a:1b', 'error': False, 'duration_ms': 900, 'input': 5000, 'output': 7, 'cached': 4000, 'cache': 'hit'}), 200)
+        self.assertEqual(self.report({'model': 'a:1b', 'error': True, 'duration_ms': 5}), 200)
+        for bad in ([], {}, {'model': 'a:1b'}, {'model': 3, 'error': False}):
+            self.assertEqual(self.report(bad), 400)
+        data = r.usage_data()
+        row = next(x for x in data['services'] if x['name'] == 'Ollama')
+        self.assertEqual([row[key] for key in ('requests', 'errors', 'input', 'output', 'cached', 'cache_input')], [2, 1, 5000, 7, 4000, 5000])
+        self.assertEqual([(x['service'], x['requested_model'], x['error']) for x in data['activity']], [('Ollama', 'a:1b', True), ('Ollama', 'a:1b', False)])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -190,7 +190,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             root.leadingAnchor.constraint(equalTo: content.leadingAnchor), root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             header.widthAnchor.constraint(equalToConstant: Design.width), footer.widthAnchor.constraint(equalToConstant: Design.width),
-            usageView.widthAnchor.constraint(equalToConstant: Design.width), usageView.heightAnchor.constraint(equalToConstant: 500)
+            usageView.widthAnchor.constraint(equalToConstant: Design.width), usageView.heightAnchor.constraint(equalToConstant: UsageOverview.height)
         ])
         window.setContentSize(content.fittingSize)
         window.center()

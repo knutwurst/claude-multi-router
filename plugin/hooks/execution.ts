@@ -2,7 +2,7 @@ import type { EngineInterface, Hook, HttpResponse } from 'claude-code'
 import type { Mode, RouterModel, Thinking, WorkerRoute } from '../types'
 import { route } from './settings'
 import { getChat, updateView } from './runtime'
-import { getConnection, prepareRequest, RouterConnectionError, RouterRequestError, setLoaded } from './gateway'
+import { getConnection, prepareRequest, RouterConnectionError, RouterRequestError, reportOllama, setLoaded } from './gateway'
 import type { Connection } from './gateway'
 import { reloadedTokens } from './cache'
 import { matchingReply, type Body, toolResultsMatch, withoutUnsignedThinking } from './route'
@@ -247,6 +247,8 @@ export async function* executionStep($: EngineInterface, e: Parameters<Hook<'tur
   run.sent = undefined
   run.requestId = undefined
   inFlight.set(loop, run)
+  const started = Date.now()
+  let reported = false
   try {
     const result = yield* next(e)
     if (result.stopReason && !next.signal?.aborted) run.routing ??= 'missed'
@@ -255,13 +257,21 @@ export async function* executionStep($: EngineInterface, e: Parameters<Hook<'tur
       const model = run.model.slice('ollama-local:'.length)
       const reloaded = reloadedTokens(JSON.stringify([run.sessionId, loop, model]), result.usage)
       if (reloaded) $.ui.log(`Ollama did not reuse its cache and read ${reloaded.toLocaleString('en-US')} tokens again (${model}).`, { to: 'transcript' })
-      await setLoaded($, connection, model).catch(() => undefined)
+      const { input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens } = result.usage
+      const cached = cache_read_input_tokens ?? 0
+      reported = true
+      await Promise.all([setLoaded($, connection, model).catch(() => undefined), reportOllama($, {
+        model, error: false, duration_ms: Date.now() - started, input: input_tokens + cached + (cache_creation_input_tokens ?? 0),
+        output: output_tokens, cached, cache: reloaded ? 'missed' : cached ? 'hit' : 'new',
+      })])
     }
     return result
   } catch (error) {
     if (run.request === 'accepted' && !run.failure && !next.signal?.aborted) await fail($, run, 'stream', 'The response was interrupted before it finished.')
     throw error
   } finally {
+    if (!reported && run.failure && run.connection?.provider === 'ollama' && !next.signal?.aborted)
+      await reportOllama($, { model: run.model.slice('ollama-local:'.length), error: true, duration_ms: Date.now() - started })
     run.sent = undefined
     if (inFlight.get(loop) === run) inFlight.delete(loop)
     if (e.agentId && (run.failure || next.signal?.aborted)) await updateWorker($, e.agentId, e.turnId)

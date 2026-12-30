@@ -40,7 +40,13 @@ xcrun swiftc -swift-version 5 -O -module-cache-path "$target/.build/module-cache
 mkdir "$build_dir/AppIcon.iconset"
 "$staged_bundle/Contents/MacOS/ClaudeMultiRouter" --export-icon "$build_dir/AppIcon.iconset"
 iconutil -c icns "$build_dir/AppIcon.iconset" -o "$staged_bundle/Contents/Resources/AppIcon.icns"
-codesign --force --sign - "$staged_bundle"
+certificate="Claude Multi Router Local Signing"
+if security find-certificate -c "$certificate" >/dev/null 2>&1; then
+  codesign --force --sign "$certificate" "$staged_bundle"
+else
+  echo "Signing ad hoc. macOS asks for permissions again after each build. Run app/make_signing_cert.sh once to avoid that."
+  codesign --force --sign - "$staged_bundle"
+fi
 codesign --verify --deep --strict "$staged_bundle"
 if [[ -e "$bundle" ]]; then
   mv "$bundle" "$backup_bundle"

@@ -128,7 +128,7 @@ def config():
     return _config_transaction()
 def update_config(change):
     _config_transaction(change)
-SERVICE_NAMES=('Claude Pro','Codex','Codex with Pool','Pool only','DeepSeek','Codex Pool','Claude Code')
+SERVICE_NAMES=('Claude Pro','Codex','Codex with Pool','Pool only','DeepSeek','Codex Pool','Claude Code','Ollama')
 def _empty_usage():
     return {'requests':0,'errors':0,'input':None,'output':None,'measured':0,'quota':None,'limits':[],'cached':0,'cache_input':0,'cache_misses':0}
 def _usage_services(c):
@@ -151,7 +151,7 @@ def _record_usage(name,error=False,usage=None,limits=None,activity=None):
         clean_activity={}
         for key in ('service','requested_model','actual_model'):
             value=activity.get(key)
-            if key=='service' and value in ('Claude Code','Codex','Codex with Pool','Pool only','DeepSeek'):clean_activity[key]=value
+            if key=='service' and value in ('Claude Code','Codex','Codex with Pool','Pool only','DeepSeek','Ollama'):clean_activity[key]=value
             elif key!='service' and isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',value):clean_activity[key]=value
         for key in ('workers_started','workers_completed','duration_ms','timestamp','input','output','cached'):
             if type(activity.get(key)) is int and activity[key]>=0:clean_activity[key]=activity[key]
@@ -178,6 +178,15 @@ def _record_usage(name,error=False,usage=None,limits=None,activity=None):
             ring.insert(0,clean_activity)
             c['activity']=ring[:100]
     update_config(change)
+def record_ollama(data):
+    if not isinstance(data,dict) or not isinstance(data.get('model'),str) or type(data.get('error')) is not bool:raise ValueError('Invalid usage report.')
+    counts={key:data[key] for key in ('input','output','cached','duration_ms') if type(data.get(key)) is int and 0<=data[key]<=10**9}
+    usage={key:counts[key] for key in ('input','output','cached') if key in counts}
+    activity=dict(counts,service='Ollama',requested_model=data['model'],actual_model=None if data['error'] else data['model'],timestamp=int(time.time()),error=data['error'],cache=data.get('cache') if data.get('cache') in ('new','hit','missed') else None)
+    _record_usage('Ollama',error=data['error'],usage=usage,activity=activity)
+def stats_data():
+    c=config()
+    return {**usage_data(),'ollama':{**ollama.status(ollama.keep_minutes(c.get('ollama_keep'))),'enabled':'ollama' not in visibility(c)['hidden_providers']}}
 def usage_data():
     c=config()
     activity=c.get('activity',[])
@@ -1136,6 +1145,12 @@ class Handler(BaseHTTPRequestHandler):
         path=urllib.parse.urlsplit(self.path).path
         if path=='/health':return self.reply(200,b'OK','text/plain')
         if path=='/activity':return self.reply(200,{'active':self.running})
+        if path=='/ollama/usage' and self.command=='POST':
+            try:
+                n=int(self.headers.get('Content-Length',0))
+                if not 0<n<=4096:return self.reply(413,{})
+                record_ollama(json.loads(self.rfile.read(n)));return self.reply(200,{})
+            except ValueError:return self.reply(400,{})
         if path in ('/deepseek/v1/models','/all/v1/models') and self.command=='GET':
             try:
                 c=config();ids=deepseek_models() if path.startswith('/deepseek') else c.get('all_models',[])
@@ -1280,7 +1295,7 @@ if __name__=='__main__':
             print(str(ex),file=sys.stderr);sys.exit(1)
     elif sys.argv[1]=='models':print(json.dumps(deepseek_models()))
     elif sys.argv[1]=='selected-model':print(selected_model())
-    elif sys.argv[1]=='stats':print(json.dumps(usage_data(),ensure_ascii=False))
+    elif sys.argv[1]=='stats':print(json.dumps(stats_data(),ensure_ascii=False))
     elif sys.argv[1]=='stats-refresh':print(json.dumps(refresh_usage(),ensure_ascii=False))
     elif sys.argv[1]=='limits-refresh':print(json.dumps(refresh_limits(),ensure_ascii=False))
     elif sys.argv[1]=='account-add' and len(sys.argv)==3:print(json.dumps(add_account(sys.argv[2]),ensure_ascii=False))

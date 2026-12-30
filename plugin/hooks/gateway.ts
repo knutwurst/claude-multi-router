@@ -40,6 +40,15 @@ export async function setLoaded($: EngineInterface, connection: Connection, mode
   }))
 }
 
+export type OllamaUsage = { model: string; error: boolean; duration_ms: number; input?: number; output?: number; cached?: number; cache?: 'new' | 'hit' | 'missed' }
+
+export async function reportOllama($: EngineInterface, usage: OllamaUsage): Promise<void> {
+  try {
+    const router = await getConnection($, '')
+    await $.http.fetch(`${router.base}/ollama/usage`, { method: 'POST', redirect: 'manual', headers: headers(router), timeoutMs: 2000, body: JSON.stringify(usage) })
+  } catch {}
+}
+
 export async function switchLoaded($: EngineInterface, name: string, loaded: boolean): Promise<string> {
   const connection = await getConnection($, '', 'ollama-local:')
   const { models, connectionIssue } = await discoverModels($, connection)

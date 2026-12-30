@@ -19,10 +19,13 @@ final class AccountAction: NSObject {
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
 final class UsageOverview: NSView {
-    private let canvasSize = NSSize(width: 768, height: 500)
+    static let height: CGFloat = 612
+    private let gridHeight = 500.0
+    private let canvasSize = NSSize(width: 768, height: UsageOverview.height)
+    private var ollama: [String: Any] = [:]
 
     override init(frame frameRect: NSRect) {
-        super.init(frame: NSRect(origin: .zero, size: NSSize(width: 768, height: 500)))
+        super.init(frame: NSRect(origin: .zero, size: NSSize(width: 768, height: UsageOverview.height)))
     }
 
     convenience init() { self.init(frame: .zero) }
@@ -58,14 +61,17 @@ final class UsageOverview: NSView {
             addSubview(label)
         }
         var rows = normalize(object["services"] as? [[String: Any]] ?? [])
-        rows = Array(rows.prefix(4))
+        let local = rows.first { $0["name"] as? String == "Ollama" } ?? [:]
+        rows = Array(rows.filter { $0["name"] as? String != "Ollama" }.prefix(4))
+        if let state = object["ollama"] as? [String: Any] { ollama = state }
         let activity = object["activity"] as? [[String: Any]] ?? []
         let top = 24.0, gap = 12.0
-        let size = NSSize(width: (canvasSize.width - gap) / 2, height: (canvasSize.height - top - gap) / 2)
+        let size = NSSize(width: (canvasSize.width - gap) / 2, height: (gridHeight - top - gap) / 2)
         for (index, row) in rows.enumerated() {
             let origin = NSPoint(x: Double(index % 2) * (size.width + gap), y: top + Double(index / 2) * (size.height + gap))
             addSubview(card(row, activity: activity, frame: NSRect(origin: origin, size: size)))
         }
+        addSubview(ollamaCard(local, activity: activity, frame: NSRect(x: 0, y: gridHeight + gap, width: canvasSize.width, height: canvasSize.height - gridHeight - gap)))
     }
 
     private func sinceText(_ value: String) -> String {
@@ -127,28 +133,14 @@ final class UsageOverview: NSView {
         content.addSubview(title)
         if let provider = ["Claude": "claude", "Codex": "codex"][name] { accountButton(provider, in: content) }
 
-        let errors = number(row["errors"]) ?? 0
-        let figures: [(String, Any?, Double, Double, NSColor)] = [
-            ("Input", row["input"], 0, 0.32, .labelColor), ("Output", row["output"], 0.32, 0.28, .labelColor),
-            ("Requests", row["requests"], 0.60, 0.22, .labelColor), ("Errors", row["errors"], 0.82, 0.18, errors > 0 ? .systemOrange : .labelColor)
-        ]
-        for (heading, value, offset, share, color) in figures {
-            let label = Design.label(heading, size: 11, color: .secondaryLabelColor)
-            label.frame = NSRect(x: width * offset - 2, y: 38, width: width * share, height: 14)
-            content.addSubview(label)
-            let amount = Design.label(text(value), size: 15, weight: .medium, color: color, digits: true)
-            amount.frame = NSRect(x: width * offset - 2, y: 53, width: width * share, height: 19)
-            content.addSubview(amount)
-        }
-
-        let misses = number(row["cache_misses"]) ?? 0
-        let cached = share(row["cached"], of: row["cache_input"])
-        let cacheText = cached.map { misses > 0 ? "\($0)%, ignored \(misses)×" : "\($0)%" }
-        meterLine("Input from cache", cacheText, Double(cached ?? 0) / 100, misses > 0 ? .systemRed : .systemTeal, alert: misses > 0, y: 82, in: content)
-            .toolTip = "Share of the input that the service reused instead of reading it again. The first request of a chat always counts as 0%."
+        figures(row, width: width, in: content)
+        cacheLine(row, x: 0, y: 82, width: width, in: content)
         if name == "Claude" || name == "Codex" {
             let limits = row["limits"] as? [[String: Any]] ?? []
-            for (index, label) in ["5-hour limit", "7-day limit"].enumerated() {
+            let usual = ["5-hour limit", "7-day limit"]
+            let reported = limits.compactMap { $0["label"] as? String }
+            let labels = reported.allSatisfy(usual.contains) ? usual : Array(reported.prefix(2))
+            for (index, label) in labels.enumerated() {
                 let item = limits.first { $0["label"] as? String == label }
                 let percent = item?["usedPercent"] as? Double
                 let known = item?["resetUnknown"] as? Bool != true
@@ -195,7 +187,72 @@ final class UsageOverview: NSView {
         let note = Design.label(notes.joined(separator: ", "), size: 11, color: ["missed", "unreported"].contains(latest["cache"] as? String ?? "") ? .systemRed : .secondaryLabelColor)
         note.frame = NSRect(x: -2, y: bottom - 15, width: width, height: 15)
         content.addSubview(note)
-            result.toolTip = events.prefix(12).map { event in
+        result.toolTip = history(events, name: name)
+        return result
+    }
+
+    private func ollamaCard(_ row: [String: Any], activity: [[String: Any]], frame: NSRect) -> NSView {
+        let result = Surface(frame: frame)
+        let content = FlippedView(frame: result.bounds.insetBy(dx: 14, dy: 12))
+        result.addSubview(content)
+        let half = (canvasSize.width - 12) / 2
+        let width = half - 28, right = half + 12
+        content.addSubview(IconTile(symbol: "laptopcomputer", tint: .systemGreen, label: "Ollama"))
+        let title = Design.label("Ollama", size: 14, weight: .semibold)
+        title.frame = NSRect(x: 35, y: 4, width: 90, height: 18)
+        content.addSubview(title)
+        let running = ollama["running"] as? Bool == true
+        let enabled = ollama["enabled"] as? Bool != false
+        let state = Design.label(!enabled ? "Turned off in Select models" : running ? "Running on this Mac" : "Stopped", size: 11, color: .secondaryLabelColor)
+        state.alignment = .right
+        state.frame = NSRect(x: 130, y: 6, width: width - 128, height: 15)
+        content.addSubview(state)
+        figures(row, width: width, in: content)
+        cacheLine(row, x: right, y: 4, width: width, in: content)
+        let loaded = (ollama["models"] as? [[String: Any]] ?? []).filter { $0["loaded"] as? Bool == true }
+        let memory = loaded.compactMap { model -> String? in
+            guard let name = model["name"] as? String, let size = model["size"] as? Double else { return nil }
+            return "\(name), \(String(format: "%.1f GB", size / 1e9))"
+        }.joined(separator: "; ")
+        line("In memory", memory.isEmpty ? "No model" : memory, color: memory.isEmpty ? .secondaryLabelColor : .labelColor, x: right, y: 36, width: width, in: content)
+        let events = activity.filter { $0["service"] as? String == "Ollama" }
+        guard let latest = events.first else {
+            line("Last request", "None yet", color: .secondaryLabelColor, x: right, y: 57, width: width, in: content)
+            return result
+        }
+        let failed = latest["error"] as? Bool == true
+        let duration = number(latest["duration_ms"]).map { String(format: "%.1f s", Double($0) / 1000) } ?? ""
+        line("Last request", "\(clean(latest["requested_model"] as? String) ?? "Unknown model"), \(failed ? "failed after " : "")\(duration)", color: failed ? .systemOrange : .labelColor, x: right, y: 57, width: width, in: content)
+        result.toolTip = history(events, name: "Ollama")
+        return result
+    }
+
+    private func figures(_ row: [String: Any], width: Double, in content: NSView) {
+        let errors = number(row["errors"]) ?? 0
+        let items: [(String, Any?, Double, Double, NSColor)] = [
+            ("Input", row["input"], 0, 0.32, .labelColor), ("Output", row["output"], 0.32, 0.28, .labelColor),
+            ("Requests", row["requests"], 0.60, 0.22, .labelColor), ("Errors", row["errors"], 0.82, 0.18, errors > 0 ? .systemOrange : .labelColor)
+        ]
+        for (heading, value, offset, share, color) in items {
+            let label = Design.label(heading, size: 11, color: .secondaryLabelColor)
+            label.frame = NSRect(x: width * offset - 2, y: 38, width: width * share, height: 14)
+            content.addSubview(label)
+            let amount = Design.label(text(value), size: 15, weight: .medium, color: color, digits: true)
+            amount.frame = NSRect(x: width * offset - 2, y: 53, width: width * share, height: 19)
+            content.addSubview(amount)
+        }
+    }
+
+    private func cacheLine(_ row: [String: Any], x: Double, y: Double, width: Double, in content: NSView) {
+        let misses = number(row["cache_misses"]) ?? 0
+        let cached = share(row["cached"], of: row["cache_input"])
+        let cacheText = cached.map { misses > 0 ? "\($0)%, ignored \(misses)×" : "\($0)%" }
+        meterLine("Input from cache", cacheText, Double(cached ?? 0) / 100, misses > 0 ? .systemRed : .systemTeal, alert: misses > 0, x: x, y: y, width: width, in: content)
+            .toolTip = "Share of the input that the service reused instead of reading it again. The first request of a chat always counts as 0%."
+    }
+
+    private func history(_ events: [[String: Any]], name: String) -> String {
+        events.prefix(12).map { event in
                 let date = number(event["timestamp"]).map { Date(timeIntervalSince1970: Double($0)).formatted(date: .numeric, time: .shortened) } ?? "Time unknown"
                 let req = clean(event["requested_model"] as? String) ?? "—"
                 let actual = clean(event["actual_model"] as? String) ?? "unconfirmed"
@@ -206,7 +263,6 @@ final class UsageOverview: NSView {
                 let cached = cachedText(event).map { " · \($0)" } ?? ""
                 return "\(date) · \(actual) (requested: \(req)) · \(ms)\(workers)\(tokens)\(cached)\(failed)"
             }.joined(separator: "\n")
-        return result
     }
 
     private func accountButton(_ provider: String, in content: NSView) {
@@ -251,21 +307,23 @@ final class UsageOverview: NSView {
         render(snapshot)
     }
 
-    private func line(_ label: String, _ value: String, color: NSColor = .labelColor, y: Double, in parent: NSView) {
+    private func line(_ label: String, _ value: String, color: NSColor = .labelColor, x: Double = 0, y: Double, width: Double? = nil, in parent: NSView) {
+        let width = width ?? parent.bounds.width
         let trailing = Design.label(value, size: 11, weight: .medium, color: color, digits: true)
-        let room = min(parent.bounds.width / 2, ceil(trailing.intrinsicContentSize.width) + 4)
+        trailing.lineBreakMode = .byTruncatingMiddle
+        let room = min(width - 80, ceil(trailing.intrinsicContentSize.width) + 4)
         trailing.alignment = .right
-        trailing.frame = NSRect(x: parent.bounds.width - room + 2, y: y, width: room, height: 15)
+        trailing.frame = NSRect(x: x + width - room + 2, y: y, width: room, height: 15)
         let leading = Design.label(label, size: 11, color: .secondaryLabelColor)
-        leading.frame = NSRect(x: -2, y: y, width: parent.bounds.width - room - 6, height: 15)
+        leading.frame = NSRect(x: x - 2, y: y, width: width - room - 6, height: 15)
         parent.addSubview(leading)
         parent.addSubview(trailing)
     }
 
     @discardableResult
-    private func meterLine(_ label: String, _ value: String?, _ fraction: Double, _ tint: NSColor, alert: Bool, y: Double, in parent: NSView) -> NSView {
-        line(label, value ?? "No data yet", color: value == nil ? .secondaryLabelColor : alert ? .systemRed : .labelColor, y: y, in: parent)
-        let meter = Meter(frame: NSRect(x: 0, y: y + 17, width: parent.bounds.width, height: 5), fraction: fraction, tint: tint)
+    private func meterLine(_ label: String, _ value: String?, _ fraction: Double, _ tint: NSColor, alert: Bool, x: Double = 0, y: Double, width: Double? = nil, in parent: NSView) -> NSView {
+        line(label, value ?? "No data yet", color: value == nil ? .secondaryLabelColor : alert ? .systemRed : .labelColor, x: x, y: y, width: width, in: parent)
+        let meter = Meter(frame: NSRect(x: x, y: y + 17, width: width ?? parent.bounds.width, height: 5), fraction: fraction, tint: tint)
         meter.setAccessibilityLabel(label)
         parent.addSubview(meter)
         return meter
