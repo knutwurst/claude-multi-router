@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import { showModel, discoverModels, getConnection, type Discovery } from './gateway'
+import { showModel, discoverModels, getConnection, probe, type Discovery } from './gateway'
 
 async function source($: EngineInterface, model?: string): Promise<Discovery> {
   try {
@@ -7,6 +7,11 @@ async function source($: EngineInterface, model?: string): Promise<Discovery> {
   } catch {
     return { models: [], complete: false, connectionIssue: 'Check the Router app and its connection file.' }
   }
+}
+
+export async function isReachable($: EngineInterface, model = '') {
+  try { return await probe($, await getConnection($, '', model)) }
+  catch { return false }
 }
 
 export async function loadCatalog($: EngineInterface, selected = ''): Promise<Discovery> {
@@ -22,5 +27,5 @@ export async function loadCatalog($: EngineInterface, selected = ''): Promise<Di
     ? [router.connectionIssue, local.connectionIssue].filter(Boolean).join(' ') || 'No models available.'
     : selected && !models.some(row => row.name === selected)
       ? active.connectionIssue || 'The selected model is no longer available.' : undefined
-  return { models, complete: router.complete && local.complete, connectionIssue }
+  return { models, complete: active.complete && !active.connectionIssue, connectionIssue }
 }

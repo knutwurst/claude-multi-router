@@ -83,6 +83,8 @@ const connection = await adapter.getConnection(engine, base)
 
   const unauthorizedEngine = { ...engine, fs: {read: async () => JSON.stringify({port:17843,gateway_token:'bad-token'})} }
   const unauthorized = await adapter.getConnection(unauthorizedEngine, base)
+  assert.equal(await adapter.probe(engine, connection), true)
+  assert.equal(await adapter.probe(unauthorizedEngine, unauthorized), false)
   assert.match((await adapter.discoverModels(unauthorizedEngine, unauthorized)).connectionIssue, /authentication/)
   assert.equal(prepared.init.redirect, 'manual')
   assert.equal(requests.filter(r => r.url === '/all/v1/messages').length, 2)

@@ -113,7 +113,7 @@ export async function readView($: EngineInterface): Promise<ViewState> {
 
 export function atEndpoint(state: ViewState, endpoint: string): ViewState {
   return state.endpoint === endpoint ? state : { ...state, endpoint, models: [], modelWindow: undefined,
-    connectionIssue: undefined, notice: '', routingWarning: undefined }
+    connectionIssue: undefined, isConnected: undefined, notice: '', routingWarning: undefined }
 }
 
 export async function notice($: EngineInterface, message: string): Promise<void> {

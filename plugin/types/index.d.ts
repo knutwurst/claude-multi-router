@@ -34,6 +34,7 @@ export type ViewState = {
   preferences: SavedPreferences
   models: RouterModel[]
   connectionIssue?: string
+  isConnected?: boolean
   routingWarning?: { turnId: string; model: string; worker: boolean }
   routerThread?: boolean
   workers?: WorkerRoute[]

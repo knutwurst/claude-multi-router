@@ -70,6 +70,12 @@ export async function showModel($: EngineInterface, connection: Connection, name
   return model
 }
 
+export async function probe($: EngineInterface, connection: Connection) {
+  const isOllama = connection.provider === 'ollama'
+  const response = await $.http.fetch(connection.base + (isOllama ? '/api/tags' : '/health'), { headers: headers(connection), redirect: 'manual' })
+  return response.ok && (isOllama || response.text === 'OK')
+}
+
 export type Discovery = { models: RouterModel[]; complete: boolean; connectionIssue?: string }
 
 export async function discoverModels($: EngineInterface, connection: Connection): Promise<Discovery> {

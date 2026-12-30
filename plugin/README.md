@@ -10,7 +10,8 @@ The plugin adds `/router` to Claude Code in the terminal and in Claude Desktop's
 | `/router subagent` | Claude Code's own model | Router model |
 | `/router full` | Router model | Router model |
 
-- The bar above the prompt holds the model, the reasoning effort and the mode: **Off**, **Subagents only** or **Full**.
+- The bar above the prompt holds the service, the model, the reasoning effort and a three-step switch: **Off**, **Subagents** or **On**. **On** equals `/router full`.
+- The dot on the left is green while the plugin reaches the selected service and red when it does not. The plugin checks every 10 seconds.
 - `/router model` opens the model list in the terminal. `/router model ID` selects a model by its ID.
 - `/router effort high` changes the reasoning effort. `/router effort default` clears it.
 - `/router ollama NAME` selects a local Ollama model.
@@ -23,7 +24,8 @@ The app controls the list. Open **Models…** there to hide services or single m
 
 - WebFetch and server-managed tools do not work in full mode.
 - If a request fails, the plugin reports the error and does not switch to another provider.
-- "Codex with Pool" can add up to two workers per request. Subagents send their own requests on top.
+- **Codex** uses your main Codex account. **Codex with Pool** also uses the main account and may hand read-only subtasks to pool workers, up to one per enabled pool account. **Pool only** sends the whole request to a pool account.
+- "Codex with Pool" can add one worker per enabled pool account to a request. Subagents send their own requests on top.
 - If Claude Desktop blocks your input before the plugin runs, the plugin cannot reroute it. I have not tested this with an exhausted Claude limit.
 
 The selected service receives the chat history, project content and tool results in your requests.

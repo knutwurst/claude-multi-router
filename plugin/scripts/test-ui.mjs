@@ -22,38 +22,78 @@ try {
   globalThis.h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(x => x != null && x !== false) })
   const { renderUI } = await import(pathToFileURL(join(dist, 'ui.js')).href)
   const { route } = await import(pathToFileURL(join(dist, 'settings.js')).href)
-  const $ = { ui: { resolve: () => ({ Box: 'Box', Button: 'Button', Input: 'Input', Select: 'Select', Text: 'Text' }) } }
+  const $ = { ui: { resolve: () => ({ Box: 'Box', Button: 'Button', Input: 'Input', Select: 'Select', Text: 'Text', Svg: 'Svg' }) } }
   const models = [
     { name: 'pool', displayName: 'Codex with Pool · example-long', efforts: ['low', 'high'] },
-    { name: 'plain', displayName: 'DeepSeek · example', efforts: [] },
+    { name: 'plain', displayName: 'DeepSeek · deepseek-v4-pro', efforts: [] },
+    { name: 'flash', displayName: 'DeepSeek · deepseek-flash', efforts: [] },
+    { name: 'only-other', displayName: 'Pool only · other', efforts: [] },
+    { name: 'only', displayName: 'Pool only · example-long', efforts: ['low'] },
   ]
   const calls = []
   const actions = Object.fromEntries(['setMode', 'setModel', 'setEffort', 'setOpenMenu'].map(name => [name, async value => { calls.push([name, value]) }]))
-  const render = (preferences, extra = {}, surface = 'desktop') => renderUI($, { surface, component: 'AbovePrompt', props: { bodyColumns: 100, maxRows: 20 } },
+  const render = (preferences, extra = {}, surface = 'desktop', bodyColumns = 84) => renderUI($, { surface, component: 'AbovePrompt', props: { bodyColumns, maxRows: 20 } },
     { preferences, route: route(preferences), models, notice: '', endpoint: '', ...extra }, actions)
   const flat = node => typeof node === 'object' ? [node, ...node.children.flatMap(flat)] : []
-  const layout = tree => tree.children[0].children.map(slot => [slot.props.key, slot.props.width])
+  const controls = tree => tree.children[0].children
+  const layout = tree => controls(tree).map(slot => [slot.props.key, slot.props.width])
+  const named = (tree, type) => flat(tree).filter(node => node.type === type)
+  const clean = label => label.replace(/[\u2002\u00a0]+$/, '')
 
   const base = { enabled: true, mode: 'full', model: 'pool', fullEffort: 'high' }
   const states = [base, { ...base, mode: 'subagent' }, { ...base, enabled: false }, { ...base, model: 'plain' }, { ...base, model: null, enabled: false }]
   const expected = layout(render(base))
-  assert.deepEqual(expected.map(([key]) => key), ['model-slot', 'reasoning-effort-slot', 'compact-mode-slot'])
+  assert.deepEqual(expected.map(([key]) => key), ['status', 'service-slot', 'model-slot', 'reasoning-effort-slot', 'mode'])
   for (const state of states) {
     const tree = render(state)
     assert.deepEqual(layout(tree), expected, 'controls keep their place')
     assert.equal(tree.children.length, 1, 'the bar has one row')
-    assert.equal(flat(tree).filter(node => node.type === 'Select').length, 3)
-    assert.equal(flat(tree).some(node => ['Text', 'Button'].includes(node.type)), false)
+    assert.equal(named(tree, 'Select').length, 3)
+    assert.equal(named(tree, 'Button').length, 3)
+    assert.equal(named(tree, 'Text').length, 0)
   }
-  const selects = flat(render(base)).filter(node => node.type === 'Select')
-  assert.deepEqual(selects.map(node => node.props.value), ['pool', 'high', 'full'])
-  assert.deepEqual(selects[2].props.options.map(option => option.label), ['Off', 'Subagents only', 'Full'])
+  const [services, ...selects] = named(render(base), 'Select')
+  assert.deepEqual(services.props.options.map(option => clean(option.label)), ['Codex with Pool', 'DeepSeek', 'Pool only'])
+  assert.equal(services.props.value, 'Codex with Pool')
+  assert.deepEqual(selects.map(node => node.props.value), ['pool', 'high'])
+  assert.deepEqual(selects[0].props.options.map(option => clean(option.label)), ['example-long'])
+  assert.equal(services.props.options.find(option => option.value === 'Codex with Pool').label.replace(/[\u2002\u00a0]+$/, ''), 'Codex with Pool')
+  const deepseek = render({ ...base, model: 'plain' })
+  const deepseekSelect = named(deepseek, 'Select')[1]
+  assert.deepEqual(deepseekSelect.props.options.map(option => clean(option.label)), ['deepseek-v4-pro', 'deepseek-flash'])
+  assert.equal(deepseekSelect.props.options[0].label.replace(/[\u2002\u00a0]+$/, ''), 'deepseek-v4-pro', 'the model field keeps the full pro label')
+  assert.equal(deepseekSelect.props.options[1].label.replace(/[\u2002\u00a0]+$/, ''), 'deepseek-flash', 'the model field keeps the full flash label')
+  const row = controls(deepseek)
+  assert.equal(row.findIndex(slot => slot.props.key === 'reasoning-effort-slot'), row.findIndex(slot => slot.props.key === 'mode') - 1, 'effort sits beside the mode buttons')
+  const wide = named(render(base, {}, 'desktop', 120), 'Select')[1].props.options[0].label
+  assert.ok(wide.length > selects[0].props.options[0].label.length, 'the model field grows with the bar')
+  const narrow = named(render(base, {}, 'desktop', 40), 'Select')[1].props.options[0].label
+  assert.ok(narrow.length < selects[0].props.options[0].label.length)
+
+  const active = state => named(render(state), 'Svg').slice(1).map(node => node.props.source.includes('font-weight="600"'))
+  assert.deepEqual(active({ ...base, enabled: false }), [true, false, false])
+  assert.deepEqual(active({ ...base, mode: 'subagent' }), [false, true, false])
+  assert.deepEqual(active(base), [false, false, true])
+  const buttons = named(render(base), 'Button')
+  assert.deepEqual(buttons.map(node => node.props.label), ['Off', 'Subagents', 'On'])
+  await services.props.onSelect('Pool only')
+  assert.deepEqual(calls.splice(0), [['setModel', 'only']], 'a service change keeps the model name')
+  await services.props.onSelect('Codex with Pool')
+  assert.deepEqual(calls, [])
   await selects[0].props.onSelect('plain')
   await selects[1].props.onSelect('low')
-  await selects[2].props.onSelect('never')
-  assert.deepEqual(calls, [['setModel', 'plain'], ['setEffort', 'low'], ['setMode', 'never']])
+  for (const button of buttons) await button.props.onPress()
+  assert.deepEqual(calls, [['setModel', 'plain'], ['setEffort', 'low'], ['setMode', 'never'], ['setMode', 'subagent'], ['setMode', 'full']])
+
+  const dot = extra => named(render(base, extra), 'Svg')[0].props.alt
+  assert.equal(dot({}), 'Checking the Router')
+  assert.equal(dot({ isConnected: true }), 'Router connected')
+  assert.equal(dot({ isConnected: false }), 'Router not reachable')
   assert.equal(render(base, { connectionIssue: 'Gateway is down.' }).children.length, 2, 'errors stay visible')
   assert.equal(render({ ...base, enabled: false }, { connectionIssue: 'Gateway is down.' }).children.length, 1)
-  for (const state of states) assert.equal(render(state, {}, 'terminal').children[0].children.length, 3)
+  for (const state of states) assert.equal(named(render(state, {}, 'terminal'), 'Svg').length, 0)
+  const terminal = render(base, {}, 'terminal')
+  assert.equal(named(terminal, 'Select').length, 0, 'terminal keeps the custom picker')
+  if (process.env.ROUTER_UI_DUMP) await writeFile(process.env.ROUTER_UI_DUMP, JSON.stringify([render({ ...base, enabled: false }, { isConnected: true }), render({ ...base, mode: 'subagent' }, { isConnected: true }), render({ ...base, model: 'plain' }, { isConnected: true }), render(base, { isConnected: false })]))
   console.log('Router bar layout tests passed')
 } finally { await rm(temp, { recursive: true, force: true }) }

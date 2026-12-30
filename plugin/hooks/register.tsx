@@ -2,7 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import { modelForMode } from './settings'
 import type { Preferences, Thinking } from '../types'
 import { getConnection, RouterConnectionError, showModel } from './gateway'
-import { loadCatalog } from './discovery'
+import { isReachable, loadCatalog } from './discovery'
 import { endChat, getChat, notice, readView, saveChat, updateView } from './runtime'
 import { modeLabels, renderUI, renderWelcome } from './ui'
 import { executionCompact, executionComplete, executionFetch, executionSpawn, executionStep, executionWebFetch, forgetChat, recordResponse } from './execution'
@@ -16,6 +16,8 @@ function message(error: unknown): string {
 let refreshVersion = 0
 let selectionVersion = 0
 let refreshedSession = ''
+let watcher: { cancel: () => void } | undefined
+const CHECK_INTERVAL = 10_000
 
 async function commandSurface($: EngineInterface) {
   if (await $.env.get('CLAUDE_CODE_ENTRYPOINT') === 'claude-desktop') return 'desktop'
@@ -30,13 +32,22 @@ async function refresh($: EngineInterface, reason: 'session' | 'picker' = 'sessi
   if (reason === 'session') refreshedSession = owner
   try {
     const chat = await getChat($)
-    const { models, connectionIssue } = await loadCatalog($, chat.preferences.enabled ? chat.route.model : undefined)
+    const { models, complete, connectionIssue } = await loadCatalog($, chat.route.model || undefined)
     if (version !== refreshVersion || await $.session.id() !== owner) return
-    await updateView($, state => ({ ...state, models, connectionIssue }))
+    await updateView($, state => ({ ...state, models: models.length ? models : state.models, isConnected: complete, connectionIssue }))
   } catch (error) {
     if (version !== refreshVersion || await $.session.id() !== owner) return
-    await updateView($, current => ({ ...current, connectionIssue: message(error) }))
+    await updateView($, current => ({ ...current, isConnected: false, connectionIssue: message(error) }))
   }
+}
+
+async function checkConnection($: EngineInterface) {
+  const { owner, route, isConnected, endpoint } = await getChat($, 'cached')
+  const reachable = await isReachable($, route.model)
+  if (reachable === isConnected || await $.session.id() !== owner) return
+  if (reachable) return refresh($, 'picker')
+  await updateView($, current => current.endpoint !== endpoint ? current : { ...current, isConnected: false,
+    connectionIssue: 'The Router is not reachable. Start the Claude Multi Router app.' })
 }
 
 async function showTerminalModels($: EngineInterface, owner?: string) {
@@ -77,7 +88,7 @@ async function change($: EngineInterface, patch: Partial<Preferences>, owner: st
   catch (error) {
     if (await $.session.id() !== owner) return
     if (error instanceof RouterConnectionError) {
-      await updateView($, current => ({ ...current, connectionIssue: error.message, notice: '' }))
+      await updateView($, current => ({ ...current, isConnected: false, connectionIssue: error.message, notice: '' }))
     } else await notice($, message(error))
   }
 }
@@ -98,6 +109,8 @@ export const register: Register = on => {
     await $.command.register({ name: 'router', description: 'Choose a Router model and reasoning effort for this chat', argumentHint: '[model [ID] | ollama NAME | effort default|low|medium|high|xhigh|max|ultra|persistent|off|on | full | subagent | off]', immediate: true })
     const started = await next(e)
     await refresh($).catch(() => undefined)
+    watcher?.cancel()
+    watcher = $.clock.every(CHECK_INTERVAL, () => void checkConnection($).catch(() => undefined))
     return started
   })
 

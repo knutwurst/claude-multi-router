@@ -1,6 +1,8 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 import type { Mode, RouterModel, OpenMenu, ViewState } from '../types'
 import { modelForMode, type route } from './settings'
+import { sliderSegment, statusDot } from './graphics'
+import { fitLabel } from './fit'
 import { pickerMenu } from './menu'
 import type { Menu } from './menu'
 
@@ -14,11 +16,12 @@ type UIActions = {
 }
 
 const selectLimit = 64
-const selectPadding = 5
-const effortColumns = 18
-const modeColumns = 19
+const serviceColumns = 17
+const effortColumns = 13
+const controlColumns = 28
+const spacingColumns = 6
 
-export const modeLabels: Record<Mode | 'never', string> = { never: 'Off', subagent: 'Subagents only', full: 'Full' }
+export const modeLabels: Record<Mode | 'never', string> = { never: 'Off', subagent: 'Subagents', full: 'On' }
 export function effortName(value: string) {
   return value === 'xhigh' ? 'Extra high' : value.charAt(0).toUpperCase() + value.slice(1)
 }
@@ -35,46 +38,82 @@ export function renderWelcome($: EngineInterface, e: RenderInput<'Welcome'>, mod
   </Box>
 }
 
+function serviceOf(label: string) {
+  const split = label.lastIndexOf(' · ')
+  return split < 0 ? { service: 'Other', short: label } : { service: label.slice(0, split), short: label.slice(split + 3) }
+}
+
 export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, state: ViewState & { route: ReturnType<typeof route> }, actions: UIActions) {
-  const { Box, Select, Text } = $.ui.resolve(e)
+  const els = $.ui.resolve(e)
+  const { Box, Button, Select, Text } = els
+  const Svg = e.surface !== 'terminal' && 'Svg' in els ? els.Svg : undefined
   const { preferences } = state
   const { mode, model } = state.route
   const isTerminal = e.surface === 'terminal'
+  const isDesktop = e.surface === 'desktop'
   const selected = state.models.find(one => one.name === model)
   const value = modelForMode(preferences, 'full')
   const warning = state.routingWarning
   const notice = state.notice || (preferences.enabled ? state.connectionIssue : undefined)
   const heldOff = preferences.enabled && warning?.model === model && (mode !== 'subagent' || warning.worker)
 
-  let models = state.models.map(one => ({ value: one.name, label: one.displayName ?? one.name }))
-  const current = models.find(one => one.value === value)
+  const entries = state.models.map(one => ({ value: one.name, label: one.displayName ?? one.name, ...serviceOf(one.displayName ?? one.name) }))
+  const current = entries.find(one => one.value === value)
+  const service = current?.service ?? (value ? '' : entries[0]?.service ?? '')
+  const services = [...new Set(entries.map(one => one.service))].map(name => ({ value: name, label: name }))
+  if (!service) services.unshift({ value: '', label: 'Service' })
+  const pickService = async (name: string) => {
+    const candidates = entries.filter(one => one.service === name)
+    const target = candidates.find(one => one.short === current?.short) ?? candidates[0]
+    if (target && target.value !== value) await actions.setModel(target.value)
+  }
+
+  let models = isDesktop ? entries.filter(one => one.service === service).map(one => ({ value: one.value, label: one.short }))
+    : entries.map(({ value, label }) => ({ value, label }))
   const limit = selectLimit - (current ? 0 : 1)
   if (!isTerminal && models.length > limit) {
+    const active = models.find(one => one.value === value)
     models = models.slice(0, limit)
-    if (current && !models.includes(current)) models[limit - 1] = current
+    if (active && !models.includes(active)) models[limit - 1] = active
   }
   if (!value) models.unshift({ value: '', label: 'Select a model' })
-  else if (!current) models.unshift({ value, label: state.models.length ? `${value} (unavailable)` : value })
+  else if (!current) models.unshift({ value, label: state.models.length ? 'Unavailable model' : 'Loading models' })
 
-  const efforts = [{ value: 'default', label: 'Default effort' },
+  const efforts = [{ value: 'default', label: 'Default' },
     ...(selected?.efforts ?? []).map(effort => ({ value: effort, label: effortName(effort) }))]
   const effort = preferences.fullEffort && selected?.efforts.includes(preferences.fullEffort) ? preferences.fullEffort : 'default'
-  const modelColumns = Math.min(40, Math.max(...models.map(one => one.label.length)) + selectPadding)
+  const modelColumns = Math.max(16, Math.floor(e.props.bodyColumns - serviceColumns - effortColumns - controlColumns - spacingColumns))
+  const position = mode === 'off' ? 'never' : mode
+  const status = state.isConnected === undefined ? 'checking' : state.isConnected ? 'connected' : 'down'
+  const statusLabel = { checking: 'Checking the Router', connected: 'Router connected', down: 'Router not reachable' }[status]
+  const statusColor = { checking: 'inactive', connected: 'success', down: 'error' }[status]
 
-  const slot = (menu: Menu, columns: number) => (
-    <Box key={`${menu.key}-slot`} width={isTerminal ? undefined : columns} flexShrink={menu.key === 'model' ? 1 : 0} minWidth={0}>
+  const field = (menu: Menu, columns: number) => (
+    <Box key={`${menu.key}-slot`} width={isDesktop ? columns : undefined} flexGrow={isDesktop && menu.key === 'model' ? 1 : 0} flexShrink={menu.key === 'model' ? 1 : 0} minWidth={0}>
       {isTerminal
         ? pickerMenu($, e, state.openMenu, menu, actions.setOpenMenu)
-        : <Select key={menu.key} value={menu.value} options={menu.options} onSelect={menu.onSelect} />}
+        : <Select key={menu.key} value={menu.value} onSelect={menu.onSelect}
+          options={isDesktop ? menu.options.map(one => ({ ...one, label: fitLabel(one.label, columns) })) : menu.options} />}
     </Box>
   )
   return (
     <Box key="router-bar" flexDirection="column" paddingX={1}>
       <Box key="controls" flexDirection="row" alignItems={isTerminal ? 'flex-start' : 'center'} columnGap={isTerminal ? 2 : 1}>
-        {slot({ key: 'model', value, options: models, searchable: true, onSelect: actions.setModel }, modelColumns)}
-        {slot({ key: 'reasoning-effort', value: effort, options: efforts, onSelect: actions.setEffort }, effortColumns)}
-        {slot({ key: 'compact-mode', value: mode === 'off' ? 'never' : mode, options: modes,
-          onSelect: choice => actions.setMode(choice as Mode | 'never') }, modeColumns)}
+        <Box key="status" flexShrink={0}>
+          {Svg ? <Svg source={statusDot(status)} alt={statusLabel} width={12} height={12} /> : <Text color={statusColor}>●</Text>}
+        </Box>
+        {isDesktop ? field({ key: 'service', value: service, options: services, onSelect: pickService }, serviceColumns) : null}
+        {field({ key: 'model', value, options: models, searchable: true, onSelect: actions.setModel }, modelColumns)}
+        {field({ key: 'reasoning-effort', value: effort, options: efforts, onSelect: actions.setEffort }, effortColumns)}
+        <Box key="mode" flexDirection="row" flexShrink={0} columnGap={isDesktop ? 0 : 1}>
+          {modes.map((one, index) => (
+            <Button key={`mode-${one.value}`} plain label={one.label} onPress={() => actions.setMode(one.value as Mode | 'never')}>
+              {isDesktop && Svg
+                ? <Svg source={sliderSegment(one.label, index, one.value === position)} alt={one.label} width={78} height={28} />
+                : <Text weight={one.value === position ? 'bold' : undefined} dimColor={one.value !== position}>{one.label}</Text>}
+            </Button>
+          ))}
+        </Box>
       </Box>
       {heldOff ? <Text key="held-off" color="warning">{HELD_OFF}</Text> : null}
       {notice ? <Text key="notice" color="warning">{notice}</Text> : null}
