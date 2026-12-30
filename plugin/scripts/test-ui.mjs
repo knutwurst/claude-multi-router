@@ -105,6 +105,14 @@ try {
   assert.deepEqual(shown(base), [[['Text', '○ Off', undefined, true]], [['Text', '○ Subagents', undefined, true]], [['Text', '● On', 'bold', false]]],
     'the app drops pictures inside buttons, so the text shows the active mode')
   assert.equal(shown({ ...base, mode: 'subagent' })[1][0][1], '● Subagents')
+  for (const state of [unset, { ...base, model: 'plain' }]) {
+    const bar = draft(state).children[0]
+    assert.equal(bar.props.flexWrap, 'wrap', 'a narrow draft wraps')
+    for (const slot of bar.children) {
+      assert.equal(slot.props.flexShrink, 0, `${slot.props.key} never gets narrower than its text`)
+      assert.equal(slot.props.width, undefined, `${slot.props.key} is as wide as its text`)
+    }
+  }
   assert.ok(!named(draft(unset, { openMenu: { key: 'model' } }), 'Button').some(node => node.props.key === 'model-option-'), 'the placeholder is no choice')
   await press(draft(unset), 'model')
   await press(draft(unset, { openMenu: { key: 'model' } }), 'model-option-pool')
@@ -112,6 +120,7 @@ try {
   await press(draft(base, { openMenu: { key: 'reasoning-effort' } }), 'reasoning-effort-option-low')
   assert.deepEqual(calls, [['setOpenMenu', { key: 'model' }], ['setOpenMenu', null], ['setModel', 'pool'],
     ['setOpenMenu', null], ['setModel', 'plain'], ['setOpenMenu', null], ['setEffort', 'low']])
+  if (process.env.ROUTER_DRAFT_DUMP) await writeFile(process.env.ROUTER_DRAFT_DUMP, JSON.stringify([draft({ ...base, model: 'plain', enabled: false }, { isConnected: true }), draft(base, { isConnected: true }), draft({ ...base, model: 'plain' }, { isConnected: true, openMenu: { key: 'model' } })]))
   if (process.env.ROUTER_UI_DUMP) await writeFile(process.env.ROUTER_UI_DUMP, JSON.stringify([render({ ...base, enabled: false }, { isConnected: true }), render({ ...base, mode: 'subagent' }, { isConnected: true }), render({ ...base, model: 'plain' }, { isConnected: true }), render(base, { isConnected: false })]))
   console.log('Router bar layout tests passed')
 } finally { await rm(temp, { recursive: true, force: true }) }

@@ -92,8 +92,9 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   const statusLabel = { checking: 'Checking the Router', connected: 'Router connected', down: 'Router not reachable' }[status]
   const statusColor = { checking: 'inactive', connected: 'success', down: 'error' }[status]
 
+  // Draft buttons never cut their text, so their slots follow the text and the row wraps when it is too narrow.
   const field = (menu: Menu, columns: number) => (
-    <Box key={`${menu.key}-slot`} width={isDesktop ? columns : undefined} flexGrow={isDesktop && menu.key === 'model' ? 1 : 0} flexShrink={menu.key === 'model' ? 1 : 0} minWidth={0}>
+    <Box key={`${menu.key}-slot`} width={isDesktop && !isDraft ? columns : undefined} flexGrow={isDesktop && menu.key === 'model' ? 1 : 0} flexShrink={menu.key === 'model' && !isDraft ? 1 : 0} minWidth={isDraft ? undefined : 0}>
       {isTerminal || isDraft
         ? pickerMenu($, e, state.openMenu, isDraft ? { ...menu, searchable: menu.options.length > draftRows } : menu, actions.setOpenMenu)
         : <Select key={menu.key} value={menu.value} onSelect={menu.onSelect}
@@ -102,7 +103,7 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   )
   return (
     <Box key="router-bar" flexDirection="column" paddingX={1}>
-      <Box key="controls" flexDirection="row" alignItems={isTerminal || isDraft && state.openMenu ? 'flex-start' : 'center'} columnGap={isTerminal ? 2 : 1}>
+      <Box key="controls" flexDirection="row" flexWrap={isDraft ? 'wrap' : undefined} alignItems={isTerminal || isDraft && state.openMenu ? 'flex-start' : 'center'} columnGap={isTerminal ? 2 : 1}>
         <Box key="status" flexShrink={0}>
           {Svg ? <Svg source={statusDot(status)} alt={statusLabel} width={12} height={12} /> : <Text color={statusColor}>●</Text>}
         </Box>
