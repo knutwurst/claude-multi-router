@@ -52,7 +52,7 @@ class UsageTests(unittest.TestCase):
     )
     for data,input_count in cases:
      with self.subTest(input_count=input_count):
-      expected={'input':input_count,'output':4,'measured':True}
+      expected={'input':input_count,'output':4,'measured':True,'cached':8}
       self.assertEqual(r._body_usage(data),expected)
       class Source:
        def __init__(self):self.parts=iter(data.splitlines(keepends=True)+[b''])

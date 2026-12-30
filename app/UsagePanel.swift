@@ -16,13 +16,13 @@ final class AccountAction: NSObject {
     }
 }
 
-private final class CardContent: NSView { override var isFlipped: Bool { true } }
+final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
 final class UsageOverview: NSView {
-    private let canvasSize = NSSize(width: 768, height: 472)
+    private let canvasSize = NSSize(width: 768, height: 500)
 
     override init(frame frameRect: NSRect) {
-        super.init(frame: NSRect(origin: .zero, size: NSSize(width: 768, height: 472)))
+        super.init(frame: NSRect(origin: .zero, size: NSSize(width: 768, height: 500)))
     }
 
     convenience init() { self.init(frame: .zero) }
@@ -32,6 +32,10 @@ final class UsageOverview: NSView {
 
     var onAccountAction: ((AccountAction) -> Void)?
     private let poolServices = ["Codex with Pool", "Pool only"]
+    private let styles: [String: (String, NSColor)] = [
+        "Claude": ("sparkles", .systemOrange), "Codex": ("chevron.left.forwardslash.chevron.right", .systemIndigo),
+        "Codex with Pool": ("person.2.fill", .systemTeal), "DeepSeek": ("water.waves", .systemBlue)
+    ]
     private var accounts: [String: Any] = [:]
     private let resetFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -49,25 +53,30 @@ final class UsageOverview: NSView {
         subviews.forEach { $0.removeFromSuperview() }
         let since = object["since"] as? String ?? ""
         if !since.isEmpty {
-            let label = NSTextField(labelWithString: "Since \(since)")
-            label.font = .systemFont(ofSize: 10)
-            label.textColor = .secondaryLabelColor
-            label.frame = NSRect(x: 16, y: 7, width: 736, height: 15)
+            let label = Design.label("Usage since \(sinceText(since))", size: 12, weight: .medium, color: .secondaryLabelColor)
+            label.frame = NSRect(x: -2, y: 0, width: canvasSize.width, height: 16)
             addSubview(label)
         }
         var rows = normalize(object["services"] as? [[String: Any]] ?? [])
         rows = Array(rows.prefix(4))
         let activity = object["activity"] as? [[String: Any]] ?? []
-        let top = since.isEmpty ? 12.0 : 28.0
-        let cardHeight = (canvasSize.height - top - 12 - 10) / 2
-        for index in 0..<4 {
-            let column = index % 2, row = index / 2
-            let x = 16.0 + Double(column) * 373.0
-            let y = top + Double(row) * (cardHeight + 10)
-            let rect = NSRect(x: x, y: y, width: 363, height: cardHeight)
-            let serviceRow = index < rows.count ? rows[index] : [:]
-            addSubview(index < rows.count ? card(serviceRow, activity: activity, frame: rect) : emptyCard(frame: rect))
+        let top = 24.0, gap = 12.0
+        let size = NSSize(width: (canvasSize.width - gap) / 2, height: (canvasSize.height - top - gap) / 2)
+        for (index, row) in rows.enumerated() {
+            let origin = NSPoint(x: Double(index % 2) * (size.width + gap), y: top + Double(index / 2) * (size.height + gap))
+            addSubview(card(row, activity: activity, frame: NSRect(origin: origin, size: size)))
         }
+    }
+
+    private func sinceText(_ value: String) -> String {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: value) else { return value }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_GB")
+        formatter.dateFormat = "d MMMM yyyy"
+        return formatter.string(from: date)
     }
 
     private func normalize(_ input: [[String: Any]]) -> [[String: Any]] {
@@ -79,7 +88,7 @@ final class UsageOverview: NSView {
         let poolRows = rows.filter { poolServices.contains($0["name"] as? String ?? "") }
         if var pool = poolRows.first, let index = rows.firstIndex(where: { poolServices.contains($0["name"] as? String ?? "") }) {
             for row in poolRows.dropFirst() {
-                for key in ["input", "output", "requests", "errors", "measured"] { pool[key] = sum(pool[key], row[key]) }
+                for key in ["input", "output", "requests", "errors", "measured", "cached", "cache_input", "cache_misses"] { pool[key] = sum(pool[key], row[key]) }
             }
             pool["name"] = "Codex with Pool"
             rows.removeAll { poolServices.contains($0["name"] as? String ?? "") }
@@ -93,7 +102,7 @@ final class UsageOverview: NSView {
         combined["name"] = "Claude"
         combined["input"] = sum(pro["input"], code["input"])
         combined["output"] = sum(pro["output"], code["output"])
-        for key in ["requests", "errors", "measured"] { combined[key] = (number(pro[key]) ?? 0) + (number(code[key]) ?? 0) }
+        for key in ["requests", "errors", "measured", "cached", "cache_input", "cache_misses"] { combined[key] = (number(pro[key]) ?? 0) + (number(code[key]) ?? 0) }
         var seen = Set<String>()
         combined["limits"] = ((pro["limits"] as? [[String: Any]] ?? []) + (code["limits"] as? [[String: Any]] ?? [])).filter {
             guard let label = $0["label"] as? String else { return false }
@@ -107,56 +116,85 @@ final class UsageOverview: NSView {
 
     private func card(_ row: [String: Any], activity: [[String: Any]], frame: NSRect) -> NSView {
         let name = row["name"] as? String ?? "Service"
-        let result = baseCard(frame: frame)
-        let content = CardContent(frame: NSRect(x: 12, y: 9, width: frame.width - 24, height: frame.height - 18))
+        let result = Surface(frame: frame)
+        let content = FlippedView(frame: result.bounds.insetBy(dx: 14, dy: 12))
         result.addSubview(content)
-        let symbols = ["Claude": "sparkles", "Codex": "chevron.left.forwardslash.chevron.right", "Codex with Pool": "person.3", "Pool only": "person.2", "DeepSeek": "water.waves"]
-        let icon = NSImageView(frame: NSRect(x: 0, y: 0, width: 17, height: 17))
-        icon.image = NSImage(systemSymbolName: symbols[name] ?? "circle.grid.2x2", accessibilityDescription: name)
-        icon.contentTintColor = .secondaryLabelColor
-        content.addSubview(icon)
-        let title = NSTextField(labelWithString: name)
-        title.font = .systemFont(ofSize: 14, weight: .semibold)
-        title.frame = NSRect(x: 24, y: -1, width: content.bounds.width - 24, height: 19)
+        let width = content.bounds.width
+        let (symbol, tint) = styles[name] ?? ("circle.grid.2x2", NSColor.secondaryLabelColor)
+        content.addSubview(IconTile(symbol: symbol, tint: tint, label: name))
+        let title = Design.label(name, size: 14, weight: .semibold)
+        title.frame = NSRect(x: 35, y: 4, width: width - 35, height: 18)
         content.addSubview(title)
-
-        let input = number(row["input"]), output = number(row["output"])
-        let total = max(1, (input ?? 0) + (output ?? 0))
-        tokenLine("Input", input, total, .systemTeal, x: 0, y: 25, width: content.bounds.width, in: content)
-        tokenLine("Output", output, total, .systemOrange, x: 0, y: 53, width: content.bounds.width, in: content)
-        let details = NSTextField(labelWithString: "\(text(row["requests"])) requests  ·  \(text(row["errors"])) errors")
-        details.font = .systemFont(ofSize: 11)
-        details.textColor = .secondaryLabelColor
-        details.frame = NSRect(x: 0, y: 80, width: content.bounds.width, height: 15)
-        content.addSubview(details)
         if let provider = ["Claude": "claude", "Codex": "codex"][name] { accountButton(provider, in: content) }
+
+        let errors = number(row["errors"]) ?? 0
+        let figures: [(String, Any?, Double, Double, NSColor)] = [
+            ("Input", row["input"], 0, 0.32, .labelColor), ("Output", row["output"], 0.32, 0.28, .labelColor),
+            ("Requests", row["requests"], 0.60, 0.22, .labelColor), ("Errors", row["errors"], 0.82, 0.18, errors > 0 ? .systemOrange : .labelColor)
+        ]
+        for (heading, value, offset, share, color) in figures {
+            let label = Design.label(heading, size: 11, color: .secondaryLabelColor)
+            label.frame = NSRect(x: width * offset - 2, y: 38, width: width * share, height: 14)
+            content.addSubview(label)
+            let amount = Design.label(text(value), size: 15, weight: .medium, color: color, digits: true)
+            amount.frame = NSRect(x: width * offset - 2, y: 53, width: width * share, height: 19)
+            content.addSubview(amount)
+        }
+
+        let misses = number(row["cache_misses"]) ?? 0
+        let cached = share(row["cached"], of: row["cache_input"])
+        let cacheText = cached.map { misses > 0 ? "\($0)%, ignored \(misses)×" : "\($0)%" }
+        meterLine("Input from cache", cacheText, Double(cached ?? 0) / 100, misses > 0 ? .systemRed : .systemTeal, alert: misses > 0, y: 82, in: content)
+            .toolTip = "Share of the input that the service reused instead of reading it again. The first request of a chat always counts as 0%."
+        if name == "Claude" || name == "Codex" {
+            let limits = row["limits"] as? [[String: Any]] ?? []
+            for (index, label) in ["5-hour limit", "7-day limit"].enumerated() {
+                let item = limits.first { $0["label"] as? String == label }
+                let percent = item?["usedPercent"] as? Double
+                let known = item?["resetUnknown"] as? Bool != true
+                let reset = known ? (item?["resetAt"] as? Double).map { ", resets " + resetFormatter.string(from: Date(timeIntervalSince1970: $0)) } ?? "" : ""
+                let color: NSColor = (percent ?? 0) >= 90 ? .systemRed : (percent ?? 0) >= 75 ? .systemOrange : .systemBlue
+                meterLine(label + reset, percent.map { "\(percentText($0 / 100)) used" }, (percent ?? 0) / 100, color, alert: (percent ?? 0) >= 90, y: 110 + Double(index) * 28, in: content)
+            }
+        } else if name == "DeepSeek" {
+            line("Balance", clean(row["quota"] as? String) ?? "No data yet", y: 110, in: content)
+            line("Limits", "None, prepaid", color: .secondaryLabelColor, y: 130, in: content)
+        } else {
+            line("Limits", "Not reported for pool accounts", color: .secondaryLabelColor, y: 110, in: content)
+        }
+
         let names = name == "Codex with Pool" ? poolServices : [activityService(for: name)]
         let events = activity.filter { names.contains($0["service"] as? String ?? "") }
-        if let latest = events.first {
-            let requested = clean(latest["requested_model"] as? String)
-            let actual = clean(latest["actual_model"] as? String)
-            let confirmed = actual != nil
-            let model = actual ?? requested
-            let modelText = model.map { confirmed ? "Model: \($0)" : "Requested: \($0) · unconfirmed" } ?? "Model: unknown"
-            let modelLabel = NSTextField(labelWithString: modelText)
-            modelLabel.font = .systemFont(ofSize: 10, weight: confirmed ? .regular : .semibold)
-            modelLabel.textColor = confirmed ? .secondaryLabelColor : .systemOrange
-            modelLabel.lineBreakMode = .byTruncatingTail
-            modelLabel.frame = NSRect(x: 0, y: 99, width: content.bounds.width, height: 15)
-            content.addSubview(modelLabel)
-            let duration = number(latest["duration_ms"]).map { String(format: "%.1f s", Double($0) / 1000) } ?? "—"
-            var runText = (latest["error"] as? Bool == true ? "Error · " : "") + duration
-            if name == "Codex with Pool" {
-                let started = number(latest["workers_started"]) ?? 0
-                let completed = number(latest["workers_completed"]) ?? 0
-                runText += started == 0 ? "  ·  No Luna workers" : "  ·  Luna workers: \(completed) of \(started) succeeded"
-            }
-            if let cached = cachedText(latest) { runText += "  ·  \(cached)" }
-            let runLabel = NSTextField(labelWithString: runText)
-            runLabel.font = .systemFont(ofSize: 10)
-            runLabel.textColor = .secondaryLabelColor
-            runLabel.frame = NSRect(x: 0, y: 114, width: content.bounds.width, height: 15)
-            content.addSubview(runLabel)
+        let bottom = content.bounds.height
+        guard let latest = events.first else {
+            let empty = Design.label("No recent requests", size: 11, color: .tertiaryLabelColor)
+            empty.frame = NSRect(x: -2, y: bottom - 15, width: width, height: 15)
+            content.addSubview(empty)
+            return result
+        }
+        let actual = clean(latest["actual_model"] as? String)
+        let model = actual ?? clean(latest["requested_model"] as? String).map { "\($0) (not confirmed)" } ?? "Unknown model"
+        let failed = latest["error"] as? Bool == true
+        let duration = number(latest["duration_ms"]).map { String(format: "%.1f s", Double($0) / 1000) }
+        let divider = Divider(frame: NSRect(x: 0, y: bottom - 39, width: width, height: 1))
+        content.addSubview(divider)
+        let headline = Design.label("Last request: \(model)", size: 11, weight: .medium)
+        headline.frame = NSRect(x: -2, y: bottom - 31, width: width - 110, height: 15)
+        content.addSubview(headline)
+        let state = Design.label([failed ? "Failed" : nil, duration].compactMap { $0 }.joined(separator: " after "), size: 11, color: failed ? .systemOrange : .secondaryLabelColor, digits: true)
+        state.alignment = .right
+        state.frame = NSRect(x: width - 108, y: bottom - 31, width: 110, height: 15)
+        content.addSubview(state)
+        var notes: [String] = []
+        if name == "Codex with Pool" {
+            let started = number(latest["workers_started"]) ?? 0
+            notes.append(started == 0 ? "No Luna workers" : "\(number(latest["workers_completed"]) ?? 0) of \(started) Luna workers succeeded")
+        }
+        if let cached = cachedText(latest) { notes.append(cached) }
+        if notes.isEmpty { notes.append("No cache data") }
+        let note = Design.label(notes.joined(separator: ", "), size: 11, color: ["missed", "unreported"].contains(latest["cache"] as? String ?? "") ? .systemRed : .secondaryLabelColor)
+        note.frame = NSRect(x: -2, y: bottom - 15, width: width, height: 15)
+        content.addSubview(note)
             result.toolTip = events.prefix(12).map { event in
                 let date = number(event["timestamp"]).map { Date(timeIntervalSince1970: Double($0)).formatted(date: .numeric, time: .shortened) } ?? "Time unknown"
                 let req = clean(event["requested_model"] as? String) ?? "—"
@@ -168,28 +206,13 @@ final class UsageOverview: NSView {
                 let cached = cachedText(event).map { " · \($0)" } ?? ""
                 return "\(date) · \(actual) (requested: \(req)) · \(ms)\(workers)\(tokens)\(cached)\(failed)"
             }.joined(separator: "\n")
-        }
-        if name == "Claude" || name == "Codex", let limits = row["limits"] as? [[String: Any]] {
-            for (index, item) in limits.prefix(2).enumerated() {
-                guard let label = item["label"] as? String, let percent = item["usedPercent"] as? Double else { continue }
-                let known = item["resetUnknown"] as? Bool != true
-                let reset = known ? (item["resetAt"] as? Double).map { " · resets " + resetFormatter.string(from: Date(timeIntervalSince1970: $0)) } ?? "" : ""
-                quotaLine(label + reset, percent, x: 0, y: 132 + Double(index) * 31, width: content.bounds.width, in: content)
-            }
-        }
-        if name == "DeepSeek", let balance = row["quota"] as? String, !balance.isEmpty {
-            let label = NSTextField(labelWithString: "Balance  \(balance)")
-            label.font = .systemFont(ofSize: 11)
-            label.frame = NSRect(x: 0, y: 132, width: content.bounds.width, height: 16)
-            content.addSubview(label)
-        }
         return result
     }
 
     private func accountButton(_ provider: String, in content: NSView) {
         guard let known = accounts[provider] as? [String: Any], let items = known["items"] as? [[String: Any]] else { return }
         let selected = known["selected"] as? String
-        let popup = NSPopUpButton(frame: NSRect(x: 92, y: -4, width: content.bounds.width - 92, height: 24), pullsDown: false)
+        let popup = NSPopUpButton(frame: NSRect(x: 104, y: 1, width: content.bounds.width - 104, height: 24), pullsDown: false)
         popup.controlSize = .small
         popup.font = .systemFont(ofSize: 11)
         popup.setAccessibilityLabel("Account for \(provider)")
@@ -228,73 +251,39 @@ final class UsageOverview: NSView {
         render(snapshot)
     }
 
-    private func baseCard(frame: NSRect) -> NSView {
-        let view = NSView(frame: frame)
-        view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        view.layer?.cornerRadius = 11
-        return view
+    private func line(_ label: String, _ value: String, color: NSColor = .labelColor, y: Double, in parent: NSView) {
+        let trailing = Design.label(value, size: 11, weight: .medium, color: color, digits: true)
+        let room = min(parent.bounds.width / 2, ceil(trailing.intrinsicContentSize.width) + 4)
+        trailing.alignment = .right
+        trailing.frame = NSRect(x: parent.bounds.width - room + 2, y: y, width: room, height: 15)
+        let leading = Design.label(label, size: 11, color: .secondaryLabelColor)
+        leading.frame = NSRect(x: -2, y: y, width: parent.bounds.width - room - 6, height: 15)
+        parent.addSubview(leading)
+        parent.addSubview(trailing)
     }
 
-    private func emptyCard(frame: NSRect) -> NSView { baseCard(frame: frame) }
-
-    private func tokenLine(_ label: String, _ amount: Int?, _ scale: Int, _ color: NSColor, x: Double, y: Double, width: Double, in parent: NSView) {
-        let heading = NSTextField(labelWithString: label)
-        heading.font = .systemFont(ofSize: 10)
-        heading.textColor = .secondaryLabelColor
-        heading.frame = NSRect(x: x, y: y, width: width / 2, height: 14)
-        parent.addSubview(heading)
-        let share = amount.map { percentText(Double($0) / Double(max(1, scale))) } ?? "—"
-        let value = NSTextField(labelWithString: "\(amount.map(format) ?? "—")  ·  \(share)")
-        value.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        value.alignment = .right
-        value.frame = NSRect(x: width / 2, y: y, width: width / 2, height: 14)
-        parent.addSubview(value)
-        guard let amount else { return }
-        let track = NSView(frame: NSRect(x: x, y: y + 17, width: width, height: 6))
-        track.identifier = NSUserInterfaceItemIdentifier("usage-token-track")
-        track.wantsLayer = true
-        track.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
-        track.layer?.cornerRadius = 3
-        parent.addSubview(track)
-        let fraction = CGFloat(max(0, min(1, Double(amount) / Double(max(1, scale)))))
-        let fill = NSView(frame: NSRect(x: 0, y: 0, width: width * Double(fraction), height: 6))
-        fill.wantsLayer = true
-        fill.layer?.backgroundColor = color.cgColor
-        fill.layer?.cornerRadius = 3
-        track.addSubview(fill)
-    }
-
-    private func quotaLine(_ label: String, _ raw: Double, x: Double, y: Double, width: Double, in parent: NSView) {
-        let percent = min(100, max(0, raw))
-        let name = NSTextField(labelWithString: label)
-        name.font = .systemFont(ofSize: 10)
-        name.textColor = .secondaryLabelColor
-        name.frame = NSRect(x: x, y: y, width: width - 95, height: 14)
-        parent.addSubview(name)
-        let used = NSTextField(labelWithString: "\(percentText(percent / 100)) used")
-        used.font = .systemFont(ofSize: 10)
-        used.textColor = .secondaryLabelColor
-        used.alignment = .right
-        used.frame = NSRect(x: width - 95, y: y, width: 95, height: 14)
-        parent.addSubview(used)
-        let track = NSView(frame: NSRect(x: x, y: y + 17, width: width, height: 6))
-        track.identifier = NSUserInterfaceItemIdentifier("usage-quota-track")
-        track.wantsLayer = true
-        track.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
-        track.layer?.cornerRadius = 3
-        parent.addSubview(track)
-        let fill = NSView(frame: NSRect(x: 0, y: 0, width: width * percent / 100, height: 6))
-        fill.wantsLayer = true
-        fill.layer?.backgroundColor = (percent >= 90 ? NSColor.systemRed : NSColor.systemPurple).cgColor
-        fill.layer?.cornerRadius = 3
-        track.addSubview(fill)
+    @discardableResult
+    private func meterLine(_ label: String, _ value: String?, _ fraction: Double, _ tint: NSColor, alert: Bool, y: Double, in parent: NSView) -> NSView {
+        line(label, value ?? "No data yet", color: value == nil ? .secondaryLabelColor : alert ? .systemRed : .labelColor, y: y, in: parent)
+        let meter = Meter(frame: NSRect(x: 0, y: y + 17, width: parent.bounds.width, height: 5), fraction: fraction, tint: tint)
+        meter.setAccessibilityLabel(label)
+        parent.addSubview(meter)
+        return meter
     }
 
     private func number(_ value: Any?) -> Int? { guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }; return n.intValue }
     private func cachedText(_ event: [String: Any]) -> String? {
-        guard let cached = number(event["cached"]), let input = number(event["input"]), input > 0 else { return nil }
-        return "\(min(100, cached * 100 / input))% of input cached"
+        switch event["cache"] as? String {
+        case "missed": return "Cache ignored"
+        case "unreported": return "Cache not reported"
+        case "new": return "New chat, nothing to reuse"
+        case "changed": return "Tools or rules changed"
+        default: return share(event["cached"], of: event["input"]).map { "\($0)% of input cached" }
+        }
+    }
+    private func share(_ part: Any?, of whole: Any?) -> Int? {
+        guard let part = number(part), let whole = number(whole), whole > 0 else { return nil }
+        return min(100, part * 100 / whole)
     }
     private func sum(_ lhs: Any?, _ rhs: Any?) -> Int? { guard let a = number(lhs), let b = number(rhs) else { return number(lhs) ?? number(rhs) }; return a + b }
     private func text(_ value: Any?) -> String { number(value).map(format) ?? "—" }

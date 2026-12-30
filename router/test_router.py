@@ -23,7 +23,7 @@ class Tests(unittest.TestCase):
         self.assertEqual([x.name for x in r.STATE.iterdir() if x.is_dir()],['original'])
  def test_cycle(self):
     r.update_config(lambda c:c.update(deepseek_key='dummy-key'))
-    with patch('urllib.request.urlopen') as u:
+    with patch.object(r,'codex_ready',return_value='/codex'),patch('urllib.request.urlopen') as u:
         def response(req,*args,**kwargs):
             value=b'OK' if req.full_url.startswith('http://127.0.0.1:') else b'{"data":[{"id":"deepseek-flash"},{"id":"deepseek-v4-pro"}]}'
             result=type('Response',(),{'read':lambda self:value,'__enter__':lambda self:self,'__exit__':lambda *args:None})()

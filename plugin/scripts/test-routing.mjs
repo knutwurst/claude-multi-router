@@ -14,7 +14,7 @@ const compiled = spawnSync(process.execPath, [join(root, 'node_modules/typescrip
   '--noCheck', '--outDir', dist, 'hooks/gateway.ts'], { cwd: root, encoding: 'utf8' })
 if (compiled.error) throw compiled.error
 if (compiled.status !== 0) throw new Error(compiled.stderr || 'TypeScript compilation failed')
-for (const file of ['gateway.js', 'route.js', 'catalog.js']) {
+for (const file of ['gateway.js', 'route.js', 'catalog.js', 'cache.js']) {
   const target = join(dist, file)
   const source = await readFile(target, 'utf8')
   await writeFile(target, source.replace(/(from\s+['"]\.{1,2}\/[^'"]+)(['"])/g, '$1.js$2'))
@@ -107,6 +107,33 @@ const connection = await adapter.getConnection(engine, base)
   assert.equal(localRequest.init.headers.authorization, undefined)
   assert.equal(JSON.parse(localRequest.init.body).model, 'fixture:local')
   await assert.rejects(adapter.prepareRequest(local, body, id, undefined, connection))
+  const longer = { ...body, messages: [...body.messages, { role: 'assistant', content: 'hi' }, { role: 'user', content: 'next' }] }
+  for (const [target, link, known] of [[id, conn, undefined], ['codex:pool', connection, discovery.models[0]]]) {
+    const [first, second] = await Promise.all([body, longer].map(async one => JSON.parse((await adapter.prepareRequest(target === id ? local : engine, one, target, undefined, link, known)).init.body)))
+    assert.deepEqual(second.messages.slice(0, first.messages.length), first.messages, 'earlier messages stay unchanged, so the prompt cache holds')
+    assert.deepEqual([second.system, second.tools], [first.system, first.tools])
+    assert.deepEqual(Object.keys(second), Object.keys(first))
+  }
+  const system = id => [{ type: 'text', text: `x-anthropic-billing-header: cc_prompt_id=${id};` }, { type: 'text', text: 'Rules' }]
+  const sentSystem = async (id, target, engineFor, link, known) => JSON.parse((await adapter.prepareRequest(engineFor, { ...body, system: system(id) }, target, undefined, link, known)).init.body).system
+  assert.deepEqual(await sentSystem('a', id, local, conn), [{ type: 'text', text: 'Rules' }])
+  assert.deepEqual(await sentSystem('b', id, local, conn), await sentSystem('a', id, local, conn))
+  assert.deepEqual(await sentSystem('a', 'codex:pool', engine, connection, discovery.models[0]), system('a'))
+  const { reloadedTokens } = await import(pathToFileURL(join(dist, 'cache.js')).href)
+  const use = (input_tokens, cache_read_input_tokens) => ({ input_tokens, cache_read_input_tokens })
+  assert.equal(reloadedTokens('chat', use(10000, 0)), 0)
+  assert.equal(reloadedTokens('chat', use(500, 10000)), 0)
+  assert.equal(reloadedTokens('chat', use(10900, 100)), 10400)
+  assert.equal(reloadedTokens('other', use(12000, 0)), 0)
+  assert.equal(reloadedTokens('chat', use(6000, 0)), 0)
+  assert.equal(reloadedTokens('chat', null), 0)
+  for (const [ollama_keep, keep_alive] of [[-1, -1], [90, '90m'], [undefined, '30m'], ['x', '30m']]) {
+    let request
+    const timed = { ...local, fs: { read: async () => JSON.stringify({ ollama_keep }) }, http: { fetch: async (url, init) => { request = [url, JSON.parse(init.body)]; return { status: 200, ok: true, text: '{}' } } } }
+    await adapter.setLoaded(timed, conn, 'fixture:local')
+    assert.deepEqual(request, ['http://127.0.0.1:11434/api/generate', { model: 'fixture:local', keep_alive }])
+  }
+  await assert.rejects(adapter.switchLoaded(local, 'missing', true), /installed Ollama model/)
   console.log('Router and Ollama adapter tests passed')
 }
 await rm(temp, { recursive: true, force: true })

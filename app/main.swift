@@ -7,18 +7,24 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private let dashboardStatus = NSTextField(labelWithString: "")
     private let usageView = UsageOverview()
     private let refreshButton = NSButton(title: "Refresh", target: nil, action: nil)
-    private let modelsButton = NSButton(title: "Models…", target: nil, action: nil)
+    private let modelsButton = NSButton(title: "Select models", target: nil, action: nil)
     private let modelSettings = ModelSettings()
+    private let ollamaSettings = OllamaSettings()
     private var desktopDirectories: [String] = []
-    private let quitButton = NSButton(title: "Quit", target: nil, action: nil)
-    private let modeControl = NSSegmentedControl(labels: ["Normal mode", "Router mode"], trackingMode: .selectOne, target: nil, action: nil)
-    private let gatewayLabel = NSTextField(labelWithString: "Gateway: starting…")
+    private let quitButton = NSButton(title: "Quit Router", target: nil, action: nil)
+    private let closeButton = NSButton(title: "Close", target: nil, action: nil)
+    private let modeSwitch = NSSwitch()
+    private let pluginLabel = Design.label("Plugin mode", size: 12)
+    private let thirdPartyLabel = Design.label("Third-party mode", size: 12)
+    private let gatewayDot = StatusDot()
+    private var quitRequested = false
+    private let gatewayLabel = NSTextField(labelWithString: "Router is starting")
     private var server: Process?
     private var currentMode = -1
     private var profileRead = 0
     private var actionInProgress = false {
         didSet {
-            modeControl.isEnabled = !actionInProgress
+            modeSwitch.isEnabled = !actionInProgress && currentMode >= 0
             refreshButton.isEnabled = !actionInProgress
             modelsButton.isEnabled = !actionInProgress
         }
@@ -34,10 +40,11 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         app.setActivationPolicy(UserDefaults.standard.bool(forKey: showDockKey) ? .regular : .accessory)
         buildWindow()
         buildApplicationMenu()
-        app.applicationIconImage = makeAppIcon()
+        app.applicationIconImage = Design.appIcon(256)
         buildStatusMenu()
         if backgroundMode { refreshActiveService() }
         startServer()
+        launchOllama()
         loadDesktopDirectories()
         if !backgroundMode { showWindow(nil) }
     }
@@ -49,6 +56,18 @@ final class RouterApp: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let server, server.isRunning { server.terminate() }
+        guard let process = configuredProcess("ollama") else { return }
+        process.arguments?.append("quit")
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        if (try? process.run()) != nil { process.waitUntilExit() }
+    }
+
+    private func launchOllama(attempts: Int = 20) {
+        runReadOnlyCommand("ollama", arguments: ["launch"]) { [weak self] result in
+            guard case .failure = result, attempts > 1 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self?.launchOllama(attempts: attempts - 1) }
+        }
     }
 
     private var routerURL: URL? { Bundle.main.resourceURL?.appendingPathComponent("router.py") }
@@ -68,111 +87,120 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         guard let process = configuredProcess("serve") else { setStatus("Router not found", detail: "router.py is missing from the app bundle."); return }
         server = process
         process.terminationHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.gatewayLabel.stringValue = "Gateway: offline · Restart the app to start the router." }
+            DispatchQueue.main.async { self?.showGateway("Router stopped. Quit and reopen the app.", .systemRed) }
         }
         do {
             try process.run()
-            gatewayLabel.stringValue = "Gateway: checking…"
+            showGateway("Router is starting", .systemOrange)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.refreshGatewayStatus() }
-        } catch { gatewayLabel.stringValue = "Gateway: failed to start · \(error.localizedDescription)" }
+        } catch { showGateway("Router did not start: \(error.localizedDescription)", .systemRed) }
     }
 
     private func refreshGatewayStatus() {
         runReadOnlyCommand("health-status") { [weak self] result in
             switch result {
-            case .success(let address): self?.gatewayLabel.stringValue = "Gateway: running · \(address) · local connection"
-            case .failure: self?.gatewayLabel.stringValue = "Gateway: offline · connection unavailable"
+            case .success(let address): self?.showGateway("Router is running on \(address)", .systemGreen)
+            case .failure: self?.showGateway("Router is not reachable", .systemRed)
             }
         }
+    }
+
+    private func showGateway(_ text: String, _ color: NSColor) {
+        gatewayLabel.stringValue = text
+        gatewayDot.color = color
+    }
+
+    private func showMode() {
+        modeSwitch.state = currentMode == 1 ? .on : .off
+        modeSwitch.isEnabled = !actionInProgress && currentMode >= 0
+        pluginLabel.textColor = currentMode == 0 ? .labelColor : .secondaryLabelColor
+        thirdPartyLabel.textColor = currentMode == 1 ? .labelColor : .secondaryLabelColor
+        pluginLabel.font = .systemFont(ofSize: 12, weight: currentMode == 0 ? .semibold : .regular)
+        thirdPartyLabel.font = .systemFont(ofSize: 12, weight: currentMode == 1 ? .semibold : .regular)
     }
 
     private func buildWindow() {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 812, height: 630), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.tabbingMode = .disallowed
         window.title = "Claude Multi Router"
-        window.center()
         window.isReleasedWhenClosed = false
-        let root = NSStackView()
-        root.orientation = .vertical
-        root.alignment = .leading
-        root.spacing = 6
-        root.edgeInsets = NSEdgeInsets(top: 17, left: 22, bottom: 14, right: 22)
-        root.translatesAutoresizingMaskIntoConstraints = false
-
-        let title = NSTextField(labelWithString: "Claude Multi Router")
-        title.font = .systemFont(ofSize: 21, weight: .semibold)
-        modeControl.target = self; modeControl.action = #selector(modeSelected(_:)); modeControl.controlSize = .large
-        modeControl.segmentStyle = .rounded
-        modeControl.setImage(NSImage(systemSymbolName: "person.crop.circle", accessibilityDescription: "Normal mode"), forSegment: 0)
-        modeControl.setImage(NSImage(systemSymbolName: "point.3.connected.trianglepath.dotted", accessibilityDescription: "Router mode"), forSegment: 1)
-        modeControl.segmentDistribution = .fillEqually
-        modeControl.font = .systemFont(ofSize: 14, weight: .semibold)
-        modeControl.isEnabled = false
-        modeControl.selectedSegment = -1
-        modeControl.setToolTip("Use Claude Desktop without the local gateway. The /router plugin works in this mode.", forSegment: 0)
-        modeControl.setToolTip("Send all Claude Desktop requests through the local router", forSegment: 1)
-        let gear = NSButton(title: "", target: self, action: #selector(settingsAction(_:)))
-        gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
-        gear.bezelStyle = .texturedRounded; gear.toolTip = "Settings"
-        refreshButton.target = self; refreshButton.action = #selector(refreshDashboard(_:)); refreshButton.bezelStyle = .rounded
-        modelsButton.target = self; modelsButton.action = #selector(modelsAction(_:)); modelsButton.bezelStyle = .rounded
-        modelsButton.toolTip = "Choose which services and models appear in the list"
-        let header = NSStackView(views: [title, NSView(), gatewayLabel, gear, modelsButton, refreshButton])
-        header.orientation = .horizontal; header.alignment = .centerY; header.spacing = 8
-        header.widthAnchor.constraint(equalToConstant: 768).isActive = true
-        root.addArrangedSubview(header)
-        modeControl.widthAnchor.constraint(equalToConstant: 768).isActive = true
-        root.addArrangedSubview(modeControl)
+        let title = Design.label("Claude Multi Router", size: 19, weight: .semibold)
         gatewayLabel.font = .systemFont(ofSize: 11)
         gatewayLabel.textColor = .secondaryLabelColor
+        gatewayLabel.lineBreakMode = .byTruncatingTail
         gatewayLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let overview = NSView()
-        overview.addSubview(usageView)
-        usageView.onAccountAction = { [weak self] in self?.changeAccount($0) }
-        usageView.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            overview.widthAnchor.constraint(equalToConstant: 768), overview.heightAnchor.constraint(equalToConstant: 472),
-            usageView.leadingAnchor.constraint(equalTo: overview.leadingAnchor), usageView.trailingAnchor.constraint(equalTo: overview.trailingAnchor),
-            usageView.topAnchor.constraint(equalTo: overview.topAnchor), usageView.bottomAnchor.constraint(equalTo: overview.bottomAnchor)
-        ])
-        root.addArrangedSubview(overview)
-        let footer = NSStackView()
-        footer.orientation = .horizontal; footer.alignment = .centerY; footer.spacing = 8
-        dashboardStatus.font = .systemFont(ofSize: 11); dashboardStatus.textColor = .secondaryLabelColor
-        dashboardStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        quitButton.target = self; quitButton.action = #selector(quit(_:)); quitButton.bezelStyle = .rounded
-        footer.addArrangedSubview(dashboardStatus); footer.addArrangedSubview(NSView()); footer.addArrangedSubview(quitButton)
-        footer.widthAnchor.constraint(equalToConstant: 768).isActive = true
-        root.addArrangedSubview(footer)
-        window.contentView = NSView()
-        window.contentView?.addSubview(root)
-        NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor),
-            root.topAnchor.constraint(equalTo: window.contentView!.topAnchor),
-            root.bottomAnchor.constraint(lessThanOrEqualTo: window.contentView!.bottomAnchor)
-        ])
-        window.contentMinSize = NSSize(width: 812, height: 630)
-    }
+        let gateway = NSStackView(views: [gatewayDot, gatewayLabel])
+        gateway.spacing = 6
+        let identity = NSStackView(views: [title, gateway])
+        identity.orientation = .vertical
+        identity.alignment = .leading
+        identity.spacing = 3
+        modeSwitch.controlSize = .mini
+        modeSwitch.target = self
+        modeSwitch.action = #selector(modeSelected(_:))
+        modeSwitch.setAccessibilityLabel("Third-party mode")
+        pluginLabel.toolTip = "Claude Desktop keeps your usual profile, projects and chats. You choose other models with /router in Claude Code."
+        thirdPartyLabel.toolTip = "Claude Desktop switches to its third-party version with a separate profile. All its requests go through the Router."
+        modeSwitch.toolTip = "Switch Claude Desktop between Plugin mode and Third-party mode"
+        let mode = NSStackView(views: [pluginLabel, modeSwitch, thirdPartyLabel])
+        mode.spacing = 8
+        showMode()
+        let gear = NSButton(title: "", target: self, action: #selector(settingsAction(_:)))
+        gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")?.withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+        gear.isBordered = false
+        gear.contentTintColor = .secondaryLabelColor
+        gear.toolTip = "Settings"
+        gear.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        gear.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let header = NSStackView(views: [identity, NSView(), mode, gear])
+        header.alignment = .centerY
+        header.setCustomSpacing(16, after: mode)
 
-    private func symbol(_ name: String, color: NSColor) -> NSImageView {
-        let view = NSImageView()
-        view.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
-        view.contentTintColor = color
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.widthAnchor.constraint(equalToConstant: 20).isActive = true
-        return view
+        usageView.onAccountAction = { [weak self] in self?.changeAccount($0) }
+
+        for (button, action) in [(modelsButton, #selector(modelsAction(_:))), (refreshButton, #selector(refreshDashboard(_:))), (quitButton, #selector(quit(_:))), (closeButton, #selector(closeWindow(_:)))] {
+            button.target = self
+            button.action = action
+            button.bezelStyle = .rounded
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        modelsButton.toolTip = "Choose which services and models appear in the list"
+        refreshButton.toolTip = "Load usage, limits and models again"
+        quitButton.toolTip = "Stops the Router"
+        closeButton.toolTip = "Closes this window. The Router keeps running in the menu bar."
+        closeButton.keyEquivalent = "\r"
+        dashboardStatus.font = .systemFont(ofSize: 11)
+        dashboardStatus.textColor = .secondaryLabelColor
+        dashboardStatus.lineBreakMode = .byTruncatingTail
+        dashboardStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let footer = NSStackView(views: [modelsButton, refreshButton, dashboardStatus, NSView(), quitButton, closeButton])
+        footer.alignment = .centerY
+        footer.setCustomSpacing(12, after: refreshButton)
+
+        let root = NSStackView(views: [header, usageView, footer])
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 16
+        root.edgeInsets = NSEdgeInsets(top: 16, left: Design.margin, bottom: 18, right: Design.margin)
+        root.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView()
+        content.addSubview(root)
+        window.contentView = content
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: content.leadingAnchor), root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            header.widthAnchor.constraint(equalToConstant: Design.width), footer.widthAnchor.constraint(equalToConstant: Design.width),
+            usageView.widthAnchor.constraint(equalToConstant: Design.width), usageView.heightAnchor.constraint(equalToConstant: 500)
+        ])
+        window.setContentSize(content.fittingSize)
+        window.center()
     }
 
     private func buildStatusMenu() {
-        statusItem.length = 18
-        if let image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil) {
-            image.isTemplate = true
-            image.size = NSSize(width: 12, height: 12)
-            statusItem.button?.image = image
-        }
+        statusItem.length = 24
+        statusItem.button?.image = Design.statusIcon()
         statusItem.button?.title = ""
-        statusItem.button?.toolTip = "Active profile: checking…"
+        statusItem.button?.toolTip = "Claude Multi Router"
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusIconClicked(_:))
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -183,6 +211,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         main.addItem(appMenuItem)
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Close Window", action: #selector(closeWindow(_:)), keyEquivalent: "w").target = self
         appMenu.addItem(withTitle: "Quit Claude Multi Router", action: #selector(quit(_:)), keyEquivalent: "q").target = self
         appMenuItem.submenu = appMenu
         let editItem = NSMenuItem()
@@ -195,21 +224,6 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         app.mainMenu = main
     }
 
-    private func makeAppIcon() -> NSImage {
-        let image = NSImage(size: NSSize(width: 128, height: 128))
-        image.lockFocus()
-        let bounds = NSRect(x: 8, y: 8, width: 112, height: 112)
-        let shape = NSBezierPath(roundedRect: bounds, xRadius: 25, yRadius: 25)
-        NSColor(calibratedRed: 0.12, green: 0.32, blue: 0.58, alpha: 1).setFill(); shape.fill()
-        let ring = NSBezierPath(ovalIn: NSRect(x: 29, y: 29, width: 70, height: 70))
-        ring.lineWidth = 9
-        NSColor.white.setStroke(); ring.stroke()
-        let dot = NSBezierPath(ovalIn: NSRect(x: 53, y: 53, width: 22, height: 22))
-        NSColor(calibratedRed: 0.48, green: 0.82, blue: 0.98, alpha: 1).setFill(); dot.fill()
-        image.unlockFocus()
-        return image
-    }
-
     @objc private func showWindow(_ sender: Any?) {
         refreshActiveService()
         app.activate(ignoringOtherApps: true)
@@ -218,12 +232,43 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         refreshLimits()
         startStatsTimer()
     }
-    @objc private func quit(_ sender: Any?) { app.terminate(nil) }
+
+    @objc private func closeWindow(_ sender: Any?) { window.performClose(nil) }
+
+    @objc private func quit(_ sender: Any?) {
+        guard !quitRequested else { return }
+        quitRequested = true
+        runReadOnlyCommand("quit-status") { [weak self] result in
+            guard let self else { return }
+            let state = (try? result.get()).flatMap { $0.data(using: .utf8) }.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+            self.confirmQuit(active: state["active"] as? Int ?? 0, models: state["models"] as? [String] ?? [])
+        }
+    }
+
+    private func confirmQuit(active: Int, models: [String]) {
+        let alert = NSAlert()
+        alert.messageText = active > 0 ? "A model is still working. Quit anyway?" : "Quit Claude Multi Router?"
+        var lines = [active > 0 ? (active == 1 ? "1 request is running. Quitting cuts off its answer." : "\(active) requests are running. Quitting cuts off their answers.") : "Chats that use the Router stop working until you open the app again."]
+        if !models.isEmpty { lines.append("Ollama stops too and unloads \(models.joined(separator: " and ")). If it is writing an answer, that answer is cut off.") }
+        lines.append("To hide the window and keep the Router running, choose Close.")
+        alert.informativeText = lines.joined(separator: "\n\n")
+        alert.alertStyle = active > 0 ? .warning : .informational
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Router").hasDestructiveAction = true
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            self?.quitRequested = false
+            if response == .alertSecondButtonReturn { self?.app.terminate(nil) }
+        }
+        if window.isVisible, window.attachedSheet == nil { alert.beginSheetModal(for: window, completionHandler: finish) }
+        else { app.activate(ignoringOtherApps: true); finish(alert.runModal()) }
+    }
 
     @objc private func statusIconClicked(_ sender: Any?) {
         if NSApp.currentEvent?.type == .rightMouseUp {
-            let menu = NSMenu(); menu.addItem(withTitle: "Quit", action: #selector(quit(_:)), keyEquivalent: "q").target = self
+            let menu = NSMenu(); menu.addItem(withTitle: "Quit Router…", action: #selector(quit(_:)), keyEquivalent: "q").target = self
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        } else if window.isVisible, window.attachedSheet == nil, window.occlusionState.contains(.visible) {
+            closeWindow(sender)
         } else { showWindow(sender) }
     }
 
@@ -316,13 +361,13 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func modeSelected(_ sender: NSSegmentedControl) {
-        let selection = sender.selectedSegment
-        sender.selectedSegment = currentMode
+    @objc private func modeSelected(_ sender: NSSwitch) {
+        let selection = sender.state == .on ? 1 : 0
+        showMode()
         guard !actionInProgress, selection >= 0, selection != currentMode else { return }
-        let normal = selection == 0
+        let plugin = selection == 0
         let proceed: () -> Void = { [weak self] in
-            self?.run(normal ? "pro" : "all", success: normal ? "Normal mode is active." : "Router mode is active. Choose a model in Claude Desktop.")
+            self?.run(plugin ? "pro" : "all", success: plugin ? "Plugin mode is active." : "Third-party mode is active. Choose a model in Claude Desktop.")
         }
         if claudeDesktopIsRunning {
             confirm("Claude Desktop is running", detail: "The change takes effect after you restart Claude Desktop. Switch now?", then: proceed)
@@ -416,9 +461,8 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             guard let self, request == self.profileRead else { return }
             let service = (try? result.get()) ?? "Unknown"
             self.currentMode = service == "Claude Desktop" ? 0 : (service == "All models" ? 1 : -1)
-            self.modeControl.selectedSegment = self.currentMode
-            self.modeControl.isEnabled = !self.actionInProgress
-            self.statusItem.button?.toolTip = "Active profile: \(service)"
+            self.showMode()
+            self.statusItem.button?.toolTip = self.currentMode == 0 ? "Claude Multi Router: Plugin mode" : self.currentMode == 1 ? "Claude Multi Router: Third-party mode" : "Claude Multi Router"
         }
     }
 
@@ -465,6 +509,14 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func ollamaAction(_ sender: Any?) {
+        ollamaSettings.show(in: window) { [weak self] arguments, completion in
+            self?.runReadOnlyCommand("ollama", arguments: arguments) { result in
+                completion(result.mapError { NSError(domain: "Router", code: 1, userInfo: [NSLocalizedDescriptionKey: self?.conciseError($0.localizedDescription, fallback: "Ollama command failed.") ?? $0.localizedDescription]) })
+            }
+        }
+    }
+
     @objc private func installPluginAction(_ sender: Any?) {
         confirm("Install the Claude Code plugin", detail: "This adds the /router command to your Claude Code profile or updates it. Restart open sessions or run /reload-plugins afterwards.") { [weak self] in
             self?.run("install-plugin", success: "Plugin installed. Run /reload-plugins in open sessions.")
@@ -501,6 +553,8 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         let key = NSMenuItem(title: "Save DeepSeek key…", action: #selector(keyAction(_:)), keyEquivalent: "")
         key.target = self; menu.addItem(key)
+        let local = NSMenuItem(title: "Local models (Ollama)…", action: #selector(ollamaAction(_:)), keyEquivalent: "")
+        local.target = self; menu.addItem(local)
         let plugin = NSMenuItem(title: "Install Claude Code plugin…", action: #selector(installPluginAction(_:)), keyEquivalent: "")
         plugin.target = self; menu.addItem(plugin)
         let restore = NSMenuItem(title: "Restore original configuration…", action: #selector(restoreAction(_:)), keyEquivalent: "")
@@ -559,6 +613,11 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         }
     }
 
+}
+
+if let index = CommandLine.arguments.firstIndex(of: "--export-icon"), index + 1 < CommandLine.arguments.count {
+    do { try Design.exportIcon(to: CommandLine.arguments[index + 1]); exit(EXIT_SUCCESS) }
+    catch { fputs("Could not write the icon: \(error.localizedDescription)\n", stderr); exit(EXIT_FAILURE) }
 }
 
 if CommandLine.arguments.contains("--enable-login") {

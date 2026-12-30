@@ -7,26 +7,34 @@ Use DeepSeek, Codex and Claude Code models in Claude Desktop and Claude Code on 
 | Menu bar app and gateway | `app/`, `router/` | Runs the gateway on `127.0.0.1:17843`, stores your settings, shows usage and controls the model list |
 | Claude Code plugin | `plugin/` | Adds `/router` to Claude Code, so you can choose a model for each chat |
 
-## Normal mode or Router mode
+## Plugin mode or Third-party mode
 
-The switch in the app changes the Claude Desktop profile. The gateway runs in both modes while the app is open.
+The switch in the app changes the Claude Desktop profile. In Plugin mode, Claude Desktop stays as you know it. In Third-party mode, it runs as its third-party version. The gateway runs in both modes while the app is open.
 
-| | Normal mode | Router mode |
+| | Plugin mode | Third-party mode |
 |---|---|---|
 | Claude Desktop | Your usual profile, projects and chats | A separate gateway profile |
 | Model choice | `/router` in a Code chat or terminal session | Claude Desktop's own model picker |
 | Plugin | Works. `/router off` returns to your Claude login. | Works if you installed it in the active Claude Code profile. `/router off` returns to the model in Claude's picker. |
 | Without the plugin | Claude only | Models from the app's list |
 
-Use Normal mode with the plugin for daily work. Use Router mode if you want Claude Desktop itself to run on other models. Restart Claude Desktop after you change the mode.
+Use Plugin mode with the plugin for daily work. Use Third-party mode if you want Claude Desktop itself to run on other models. Restart Claude Desktop after you change the mode.
 
-I tested both plugin cases with the Claude Code CLI and local test servers. I have not tested the plugin inside a running Claude Desktop in Router mode.
+Use the switch at the top of the app window to change the mode. **Close** hides the window and leaves the Router running in the menu bar. A click on the menu bar icon opens the window or closes it again. **Quit Router** stops it. The app asks first and tells you if requests are still running.
+
+I tested both plugin cases with the Claude Code CLI and local test servers. I have not tested the plugin inside a running Claude Desktop in Third-party mode.
 
 ## Choose the models in the list
 
-Click **Models…** in the app. Clear the checkbox of a service or a single model and save. Disabled entries disappear from the plugin picker and from Router mode, and the gateway rejects requests for them. For example, leave only **Codex with Pool** checked to hide Claude, DeepSeek and plain Codex.
+Click **Select models** in the app. Clear the checkbox of a service or a single model and save. Disabled entries disappear from the plugin picker and from Third-party mode, and the gateway rejects requests for them. For example, leave only **Codex with Pool** checked to hide Claude, DeepSeek and plain Codex.
 
-Keep at least one Router model enabled. **Ollama** controls the local Ollama models that the plugin adds. In Router mode, restart Claude Desktop to load the new list.
+Keep at least one Third-party model enabled. **Ollama** controls the local Ollama models that the plugin adds. In Third-party mode, restart Claude Desktop to load the new list.
+
+## Load local models
+
+Open **Local models (Ollama)…** in the gear menu to load a model before you need it, or to unload it and free its memory. **Keep loaded** sets how long a model stays in memory after an answer: 30 minutes by default, any time up to 7 days, or until you unload it. A new time also applies to models that are loaded now. Loading a model does not read a chat in advance, so the first message of a chat still takes its full time.
+
+The Router can run Ollama in the background, so you don't have to open the Ollama app. The app must stay installed, because it contains the `ollama` program. Click **Start** in the same window, or check **Start and stop Ollama with the Router**. The Router uses the model folder and context length from your Ollama settings and accepts connections from this Mac only. If the model folder is on a drive that is not connected, the Router tries again every 30 seconds for about 10 minutes. It never stops an Ollama that you started yourself.
 
 ## Install
 
@@ -36,7 +44,7 @@ You need macOS 13 or newer, Xcode Command Line Tools and Python 3.9 or newer. Ad
 - **Codex:** the Codex CLI or the ChatGPT app, signed in
 - **Codex with Pool:** the `codex-pool` command from CodexPool, with "Start on main" turned off
 - **Claude Code:** the `claude` CLI with a Pro, Max, Team or Enterprise login
-- **Router mode:** existing Claude Desktop configuration files, including the gateway profile folder
+- **Third-party mode:** existing Claude Desktop configuration files, including the gateway profile folder
 
 Run the installer from the repository folder, then open `Claude Multi Router.app`:
 
@@ -81,7 +89,9 @@ The gateway listens on `127.0.0.1` and requires its token. It sends your prompt,
 
 "Codex with Pool" runs on your main Codex account. The coordinator can split a request into parallel read-only tasks for `gpt-6-luna` pool workers, at most one per enabled pool account and never more than 16. Simple requests run without workers. When it delegates, the main account handles two calls: the plan and the final answer.
 
-The Router keeps Codex chats open in memory and sends only the new messages, so Codex can serve the earlier part from its prompt cache. The first request of a chat costs the full input. The same applies after you switch the model, service or account, edit earlier messages, compact the chat, restart the Router or pause for more than an hour. The app shows the cached share of the latest request on each card.
+The Router keeps Codex chats open in memory and sends only the new messages, so Codex can serve the earlier part from its prompt cache. The first request of a chat costs the full input. The same applies after you switch the model, service or account, edit earlier messages, compact the chat, restart the Router or pause for more than an hour. The app shows the cached share per service and for the latest request. DeepSeek and Claude chats use the cache the same way.
+
+The Router checks each follow-up request that arrives within five minutes. If a service charges the earlier chat again, its card turns red and counts the miss. After two misses in a row of 20,000 tokens or more, the Router stops the next request with an error. Send the message again to continue anyway. Ollama runs on your Mac without token costs, so the Router does not check it.
 
 The Claude and Codex cards show the 5-hour and 7-day limits and refresh them every minute while the window is open. The menu on each card picks the account the Router uses. "Add account…" opens the sign-in page in your browser and stores that login in its own folder, so your existing Claude Code and Codex logins stay as they are. To use a second ChatGPT workspace, add an account and choose the workspace during sign-in.
 
@@ -100,7 +110,7 @@ The router tests use a temporary home folder and do not touch your Claude profil
 
 ## Uninstall
 
-Select **Normal mode** and turn off the login item. Remove the plugin with the commands in the [plugin guide](plugin/README.md#uninstall), then delete the app and its data folder.
+Select **Plugin mode** and turn off the login item. Remove the plugin with the commands in the [plugin guide](plugin/README.md#uninstall), then delete the app and its data folder.
 
 ## Credits
 

@@ -36,7 +36,7 @@ class PluginConfigTests(unittest.TestCase):
         self.assertEqual(json.loads(target.read_text()), {
             'port': 19123,
             'gateway_token': 'test-token-never-print',
-            'ollama': True,
+            'ollama': True, 'ollama_keep': 30,
         })
         self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 

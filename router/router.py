@@ -3,7 +3,10 @@ from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import urllib.request,urllib.error,urllib.parse
-from codex_sessions import SESSIONS,SessionUnavailable,TurnFailed
+from sessions import SESSIONS,SessionUnavailable,TurnFailed,Thread,ClaudeThread,parse_object
+from cache_guard import CacheGuard,CacheIgnored
+import ollama
+GUARD=CacheGuard()
 STATE=Path(os.environ.get('CLAUDE_MULTI_ROUTER_HOME') or Path.home()/'Library/Application Support/Claude Multi Router').expanduser().resolve()
 CONFIG=STATE/'config.json'
 def local_settings():
@@ -93,15 +96,41 @@ def sync_plugin_config():
     c=config()
     port=(c.get('settings') or {}).get('port',PORT)
     if type(port) is not int or not 1<=port<=65535:raise ValueError('Invalid router port')
-    data={'port':port,'gateway_token':c['gateway_token'],'ollama':'ollama' not in visibility(c)['hidden_providers']}
+    data={'port':port,'gateway_token':c['gateway_token'],'ollama':'ollama' not in visibility(c)['hidden_providers'],'ollama_keep':ollama.keep_minutes(c.get('ollama_keep'))}
     dump(safe(STATE/'plugin.json'),data)
+def quit_status():
+    try:
+        req=urllib.request.Request('http://127.0.0.1:%s/activity'%router_port(),headers={'Authorization':'Bearer '+config()['gateway_token']})
+        with urllib.request.urlopen(req,timeout=2) as res:active=int(json.loads(res.read())['active'])
+    except (OSError,ValueError,KeyError,TypeError):active=0
+    models=[x['name'] for x in ollama.status(0)['models'] if x['loaded']] if ollama.managed_pid(STATE) else []
+    return {'active':active,'models':models}
+def ollama_command(args):
+    keep=ollama.keep_minutes(config().get('ollama_keep'))
+    if len(args)==2 and args[0]=='keep':
+        keep=ollama.parse_keep(args[1]);update_config(lambda c:c.update(ollama_keep=keep));sync_plugin_config();ollama.apply_keep(keep)
+    elif len(args)==2 and args[0]=='load':ollama.load(args[1],keep)
+    elif len(args)==2 and args[0]=='unload':ollama.unload(args[1],keep)
+    elif args==['start']:ollama.start(STATE)
+    elif args==['stop']:
+        if not ollama.stop(STATE) and ollama.is_running():raise ValueError('The Router did not start this Ollama. Quit it in the Ollama app.')
+    elif args==['quit']:
+        ollama.stop(STATE,4)
+        return {}
+    elif args==['launch']:
+        if config().get('ollama_autostart') is True:ollama.start(STATE)
+    elif len(args)==2 and args[0]=='autostart' and args[1] in ('on','off'):
+        update_config(lambda c:c.update(ollama_autostart=args[1]=='on'))
+        if args[1]=='on':ollama.start(STATE)
+    elif args:raise ValueError('Usage: router.py ollama [start | stop | autostart on|off | keep MINUTES|forever | load MODEL | unload MODEL]')
+    return {**ollama.status(keep),'managed':ollama.managed_pid(STATE) is not None,'autostart':config().get('ollama_autostart') is True}
 def config():
     return _config_transaction()
 def update_config(change):
     _config_transaction(change)
 SERVICE_NAMES=('Claude Pro','Codex','Codex with Pool','Pool only','DeepSeek','Codex Pool','Claude Code')
 def _empty_usage():
-    return {'requests':0,'errors':0,'input':None,'output':None,'measured':0,'quota':None,'limits':[]}
+    return {'requests':0,'errors':0,'input':None,'output':None,'measured':0,'quota':None,'limits':[],'cached':0,'cache_input':0,'cache_misses':0}
 def _usage_services(c):
     stats=c.get('usage')
     if not isinstance(stats,dict):stats={}
@@ -114,7 +143,7 @@ def _usage_services(c):
         if not isinstance(limits,list):limits=[]
         now=time.time()
         limits=[x for x in limits if isinstance(x,dict) and isinstance(x.get('label'),str) and type(x.get('usedPercent')) in (int,float) and 0<=x['usedPercent']<=100 and type(x.get('resetAt')) in (int,float) and x['resetAt']>now]
-        rows.append(dict(name=name,requests=max(0,int(old.get('requests',0) or 0)),errors=max(0,int(old.get('errors',0) or 0)),input=old.get('input') if type(old.get('input')) is int else None,output=old.get('output') if type(old.get('output')) is int else None,quota=old.get('quota') if isinstance(old.get('quota'),str) else None,limits=limits,measured=max(0,int(old.get('measured',0) or 0))))
+        rows.append(dict(name=name,requests=max(0,int(old.get('requests',0) or 0)),errors=max(0,int(old.get('errors',0) or 0)),input=old.get('input') if type(old.get('input')) is int else None,output=old.get('output') if type(old.get('output')) is int else None,quota=old.get('quota') if isinstance(old.get('quota'),str) else None,limits=limits,measured=max(0,int(old.get('measured',0) or 0)),**{key:old[key] if type(old.get(key)) is int and old[key]>=0 else 0 for key in ('cached','cache_input','cache_misses')}))
     return rows
 def _record_usage(name,error=False,usage=None,limits=None,activity=None):
     clean_activity=None
@@ -126,15 +155,18 @@ def _record_usage(name,error=False,usage=None,limits=None,activity=None):
             elif key!='service' and isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',value):clean_activity[key]=value
         for key in ('workers_started','workers_completed','duration_ms','timestamp','input','output','cached'):
             if type(activity.get(key)) is int and activity[key]>=0:clean_activity[key]=activity[key]
+        if activity.get('cache') in ('new','small','hit','changed','missed','unreported'):clean_activity['cache']=activity['cache']
         if type(activity.get('error')) is bool:clean_activity['error']=activity['error']
     def change(c):
         rows={x['name']:x for x in _usage_services(c)}
-        if name not in rows:rows[name]=dict(name=name,requests=0,errors=0,input=None,output=None,quota=None,limits=[],measured=0)
+        if name not in rows:rows[name]=dict(name=name,requests=0,errors=0,input=None,output=None,quota=None,limits=[],measured=0,cached=0,cache_input=0,cache_misses=0)
         row=rows[name]
         row['requests']+=1
         if error:row['errors']+=1
         if isinstance(usage,dict) and type(usage.get('input')) is int and type(usage.get('output')) is int:
             row['input']=(row['input'] or 0)+usage['input'];row['output']=(row['output'] or 0)+usage['output'];row['measured']+=1
+            if type(usage.get('cached')) is int:row['cached']+=usage['cached'];row['cache_input']+=usage['input']
+        if clean_activity and clean_activity.get('cache') in ('missed','unreported'):row['cache_misses']+=1
         if isinstance(limits,list) and limits:row['limits']=limits
         names=SERVICE_NAMES
         c['usage']={n:{k:v for k,v in rows[n].items() if k!='name'} for n in names}
@@ -587,6 +619,15 @@ def _claude_usage(data):
     result=result_usage or latest
     if actual_model:result=dict(result or {},actual_model=actual_model)
     return result
+def claude_request(d,usage=None,limits_out=None,model='sonnet',effort=None):
+    claude_ready();schema,prompt=request_prompt(d);env=_claude_env()
+    command=[claude_binary(),*(['--effort',effort] if effort else []),'--safe-mode','--tools','','--permission-prompts','none','--no-session-persistence','--input-format','stream-json','--output-format','stream-json','--verbose','--json-schema',json.dumps(schema,separators=(',',':')),'--model',model,'-p']
+    identity=('claude',env.get('CLAUDE_CONFIG_DIR'),effort)
+    def finish(thread,result,observed):
+        if isinstance(limits_out,list):limits_out.extend(_claude_limit_events(thread.output))
+        return _decode_block(result,d)
+    try:return session_call(identity,lambda key:ClaudeThread(command,env,key,_claude_usage),'claude',d,schema,prompt,usage,model,effort,finish)
+    except SessionUnavailable:return claude(d,usage,limits_out,model=model,effort=effort)
 def claude(d,usage=None,limits_out=None,model='sonnet',effort=None):
     claude_ready();binary=claude_binary();schema,prompt=request_prompt(d)
     with resolved_tempdir(prefix='claude-code-') as tmp_name:
@@ -607,9 +648,7 @@ def claude(d,usage=None,limits_out=None,model='sonnet',effort=None):
                 result=obj.get('structured_output')
                 if result is None:
                     value=obj.get('result')
-                    if isinstance(value,str):
-                        try:result=json.loads(value)
-                        except ValueError:pass
+                    result=parse_object(value)
         if not isinstance(result,dict):raise ValueError('Claude Code returned no valid structured result.')
         out=Path(tmp)/'result';dump(out,result)
         return _decode_model_result(out,d)
@@ -812,10 +851,12 @@ def _codex_identity():
     try:account=(json.loads((home/'auth.json').read_text()).get('tokens') or {}).get('account_id')
     except (OSError,ValueError,AttributeError):account=None
     return ('codex',str(home),account)
-def session_call(identity,command,env,mode,d,schema,prompt,usage,model,effort,finish):
+def codex_thread(identity,command,env,model):
+    return lambda key:Thread(SESSIONS.server(identity,command,env),key,model)
+def session_call(identity,create,mode,d,schema,prompt,usage,model,effort,finish):
     for attempt in range(2):
         observed={}
-        thread,text,continued=SESSIONS.open(identity,command,env,model,mode,d,prompt)
+        thread,text,continued=SESSIONS.open(identity,create,model,mode,d,prompt)
         try:
             block=finish(thread,thread.ask(text,schema,effort,observed),observed)
             SESSIONS.keep(thread,block)
@@ -827,9 +868,11 @@ def session_call(identity,command,env,mode,d,schema,prompt,usage,model,effort,fi
             thread.drop();raise
         finally:
             _merge_usage(usage,observed)
+            if isinstance(usage,dict) and observed.get('measured'):usage['cache_basis']={key:observed[key] for key in ('input','cached') if type(observed.get(key)) is int}
 def codex_request(d,binary,usage=None,model=None,effort=None):
     schema,prompt=request_prompt(d)
-    try:return session_call(_codex_identity(),[binary],_codex_env(),'direct',d,schema,prompt,usage,model,effort,lambda thread,result,observed:_decode_block(result,d))
+    identity=_codex_identity()
+    try:return session_call(identity,codex_thread(identity,[binary],_codex_env(),model),'direct',d,schema,prompt,usage,model,effort,lambda thread,result,observed:_decode_block(result,d))
     except SessionUnavailable:return codex_call(d,binary,usage=usage,model=model,effort=effort)
 def codex_call(d,binary,prompt_override=None,schema_override=None,usage=None,model=None,effort=None):
     if isinstance(usage,dict):usage.pop('actual_model',None)
@@ -937,7 +980,8 @@ def hybrid(d,usage=None,model_override=None,effort=None):
             _merge_usage(observed,final)
             if isinstance(usage,dict):usage['reply_usage']=final
         return _decode_block(result,d)
-    try:return session_call(_codex_identity(),[binary],_codex_env(),'hybrid',d,schema,prompt,usage,model,effort,finish)
+    identity=_codex_identity()
+    try:return session_call(identity,codex_thread(identity,[binary],_codex_env(),model),'hybrid',d,schema,prompt,usage,model,effort,finish)
     except SessionUnavailable:pass
     with resolved_tempdir() as tmp:
         tmp=Path(tmp)
@@ -975,7 +1019,7 @@ def pool_models():return hybrid_models()['models']
 def pool_request(d,usage=None,model='gpt-6-luna',effort=None):
     binary=pool_ready();schema,prompt=request_prompt(d);identity=('pool',str(POOL_ROOT))
     env=_codex_env('default');env['CODEXPOOL_ROOT']=str(POOL_ROOT)
-    try:return session_call(identity,[binary],env,'pool-only',d,schema,prompt,usage,model,effort,lambda thread,result,observed:_decode_block(result,d))
+    try:return session_call(identity,codex_thread(identity,[binary],env,model),'pool-only',d,schema,prompt,usage,model,effort,lambda thread,result,observed:_decode_block(result,d))
     except (SessionUnavailable,TurnFailed):
         SESSIONS.discard(identity)
         return pool(d,usage,model=model,effort=effort)
@@ -1011,6 +1055,8 @@ def events(msg):
     yield 'content_block_stop',dict(index=0)
     yield 'message_delta',dict(delta=dict(stop_reason=msg['stop_reason'],stop_sequence=None),usage=dict(output_tokens=output_tokens))
     yield 'message_stop',{}
+def _drop_billing_header(d):
+    if isinstance(d.get('system'),list):d['system']=[x for x in d['system'] if not (isinstance(x,dict) and str(x.get('text','')).startswith('x-anthropic-billing-header'))]
 def _body_usage(data):
     try:
         obj=json.loads(data)
@@ -1019,7 +1065,7 @@ def _body_usage(data):
         if isinstance(obj,dict) and isinstance(obj.get('model'),str):return dict(normalized or {},actual_model=obj['model'])
         if normalized:return normalized
     except (ValueError,TypeError,AttributeError):pass
-    input_tokens=output_tokens=None
+    input_tokens=output_tokens=cached=None
     for line in data.splitlines():
         if line.startswith(b'data:'):
             try:obj=json.loads(line[5:].strip())
@@ -1030,10 +1076,12 @@ def _body_usage(data):
             raw_o=_usage_field(u,('output_tokens','completion_tokens','output'))
             if input_value is not None:input_tokens=input_value
             if raw_o is not None:output_tokens=max(output_tokens or 0,raw_o)
-    if input_tokens is not None and output_tokens is not None:return {'input':input_tokens,'output':output_tokens,'measured':True}
+            read=_usage_field(u,('cache_read_input_tokens','cached_input_tokens'))
+            if read is not None:cached=read
+    if input_tokens is not None and output_tokens is not None:return {'input':input_tokens,'output':output_tokens,'measured':True,**({} if cached is None else {'cached':cached})}
     return None
 class _UsageTap:
-    def __init__(self,source):self.source=source;self.pending=b'';self.usage=None;self.input_tokens=None;self.output_tokens=None;self.actual_model=None;self.message_stopped=False;self.stream_error=False
+    def __init__(self,source):self.source=source;self.pending=b'';self.usage=None;self.input_tokens=None;self.output_tokens=None;self.actual_model=None;self.cached=None;self.message_stopped=False;self.stream_error=False
     def _line(self,line):
         if not line.startswith(b'data:'):return
         try:obj=json.loads(line[5:].strip())
@@ -1050,9 +1098,11 @@ class _UsageTap:
         input_value=_usage_input(u,('input_tokens','input','prompt_tokens','uncached_input_tokens'))
         raw_o=_usage_field(u,('output_tokens','output','completion_tokens'))
         if input_value is not None:self.input_tokens=input_value
+        cached=_usage_field(u,('cache_read_input_tokens','cached_input_tokens'))
+        if cached is not None:self.cached=cached
         if raw_o is not None:self.output_tokens=max(self.output_tokens or 0,raw_o)
         if self.input_tokens is not None and self.output_tokens is not None:
-            self.usage={'input':self.input_tokens,'output':self.output_tokens,'measured':True}
+            self.usage={'input':self.input_tokens,'output':self.output_tokens,'measured':True,**({} if self.cached is None else {'cached':self.cached})}
             if self.actual_model:self.usage['actual_model']=self.actual_model
     def read1(self,n):
         try:b=self.source.read1(n)
@@ -1068,6 +1118,7 @@ class _UsageTap:
             if not self.message_stopped:self.stream_error=True
         return b
 class Handler(BaseHTTPRequestHandler):
+    running=0;running_lock=threading.Lock()
     def log_message(self,*a):pass
     def reply(self,status,data,mime='application/json'):
         self.send_response(status);self.send_header('Content-Type',mime)
@@ -1084,6 +1135,7 @@ class Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+self.server.token):return self.reply(401,{})
         path=urllib.parse.urlsplit(self.path).path
         if path=='/health':return self.reply(200,b'OK','text/plain')
+        if path=='/activity':return self.reply(200,{'active':self.running})
         if path in ('/deepseek/v1/models','/all/v1/models') and self.command=='GET':
             try:
                 c=config();ids=deepseek_models() if path.startswith('/deepseek') else c.get('all_models',[])
@@ -1100,7 +1152,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:return self.reply(502,{})
         if path not in ('/deepseek/v1/messages','/codex/v1/messages','/pool/v1/messages','/hybrid/v1/messages','/claude/v1/messages','/all/v1/messages') or self.command!='POST':return self.reply(404,{})
         name='Claude Code' if path.startswith('/claude') else 'DeepSeek' if path.startswith('/deepseek') else 'Codex Pool' if path.startswith('/pool') else 'Codex with Pool' if path.startswith('/hybrid') else 'Codex'
-        failure=True;observed=None;limits=[];meter={}
+        failure=True;observed=None;limits=[];meter={};check=None
         try:
             n=int(self.headers.get('Content-Length',0))
             if not 0<n<=32000000:return self.reply(413,{})
@@ -1119,11 +1171,12 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(requested_effort,str) or requested_effort not in allowed:
                         raise ValueError('Invalid router_effort for this model. Allowed: '+', '.join(allowed))
                 if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',actual):activity['requested_model']=actual
+                name=dict(PROVIDERS)[provider]
+                check=GUARD.before(name,actual,d)
                 if provider=='deepseek':
-                    name='DeepSeek'
                     key=c.get('deepseek_key','')
                     if not key:raise ValueError('DeepSeek key is missing. Save it in the app first.')
-                    upstream=dict(d);upstream['model']=actual
+                    upstream=dict(d);upstream['model']=actual;_drop_billing_header(upstream)
                     if requested_effort is not None:
                         upstream['thinking']={'type':'disabled' if requested_effort=='off' else 'enabled'}
                         if requested_effort=='off':upstream.pop('output_config',None)
@@ -1140,17 +1193,14 @@ class Handler(BaseHTTPRequestHandler):
                             body=res.read();observed=_body_usage(body)
                             self.reply(200,body,mime)
                     failure=False;return
-                if provider=='codex':name='Codex'
-                elif provider=='pool':name='Codex with Pool'
-                elif provider=='pool-only':name='Pool only'
-                else:name='Claude Code'
+            else:check=GUARD.before(name,d.get('model'),d)
             if path.startswith('/deepseek'):
                 key=config()['deepseek_key']
                 if not key:raise ValueError('DeepSeek key is missing. Save it in the app first.')
                 available=config().get('deepseek_models') or deepseek_models()
                 requested=d.get('model')
                 if requested not in available:d['model']=selected_model() or available[0]
-                activity['requested_model']=d['model']
+                activity['requested_model']=d['model'];_drop_billing_header(d)
                 req=urllib.request.Request('https://api.deepseek.com/anthropic/v1/messages',json.dumps(d).encode(),{'Authorization':'Bearer '+key,'Content-Type':'application/json','anthropic-version':'2023-06-01'})
                 with urllib.request.urlopen(req,timeout=240) as res:
                     mime=res.headers.get('Content-Type','application/json')
@@ -1166,8 +1216,8 @@ class Handler(BaseHTTPRequestHandler):
             meter={'input':0,'output':0,'measured':False}
             if all_route:
                 provider,actual=all_route
-                block=hybrid(d,meter,model_override=actual,effort=requested_effort) if provider=='pool' else pool_request(d,meter,model=actual,effort=requested_effort) if provider=='pool-only' else claude(d,meter,limits,model=actual,effort=requested_effort) if provider=='claude' else codex_request(d,codex_ready(),usage=meter,model=actual,effort=requested_effort)
-            else:block=claude(d,meter,limits) if path.startswith('/claude') else pool(d,meter) if path.startswith('/pool') else hybrid(d,meter) if path.startswith('/hybrid') else codex(d,meter)
+                block=hybrid(d,meter,model_override=actual,effort=requested_effort) if provider=='pool' else pool_request(d,meter,model=actual,effort=requested_effort) if provider=='pool-only' else claude_request(d,meter,limits,model=actual,effort=requested_effort) if provider=='claude' else codex_request(d,codex_ready(),usage=meter,model=actual,effort=requested_effort)
+            else:block=claude_request(d,meter,limits) if path.startswith('/claude') else pool_request(d,meter) if path.startswith('/pool') else hybrid(d,meter) if path.startswith('/hybrid') else codex(d,meter)
             if meter['measured']:observed=meter
             reply_usage=meter.get('reply_usage',meter)
             msg=dict(id='msg_'+uuid.uuid4().hex,type='message',role='assistant',model=d['model'],content=[block],stop_reason='tool_use' if block['type']=='tool_use' else 'end_turn',stop_sequence=None,usage=dict(input_tokens=reply_usage['input'] if reply_usage.get('measured') else 0,output_tokens=reply_usage['output'] if reply_usage.get('measured') else 0))
@@ -1179,6 +1229,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as ex:
             if getattr(self,'_reply_started',False):
                 self.close_connection=True
+            elif isinstance(ex,CacheIgnored):
+                self.reply(422,dict(type='error',error=dict(type='invalid_request_error',message=str(ex))))
             elif isinstance(ex,urllib.error.HTTPError):
                 self.reply(ex.code,ex.read())
             else:
@@ -1192,13 +1244,18 @@ class Handler(BaseHTTPRequestHandler):
                     if type(observed.get('input')) is int:activity['input']=observed['input']
                     if type(observed.get('output')) is int:activity['output']=observed['output']
                     if type(observed.get('cached')) is int:activity['cached']=observed['cached']
+                if check and not failure:activity['cache']=GUARD.after(check,observed)
                 for key in ('workers_started','workers_completed'):
                     activity[key]=meter.get(key,0)
                 activity.update(error=bool(failure),duration_ms=max(0,int((time.monotonic()-started)*1000)),timestamp=int(time.time()))
                 activity['service']='Codex with Pool' if name=='Codex Pool' else name
                 _record_usage(name,error=failure,usage=observed,limits=limits,activity=activity)
             except Exception:pass
-    do_POST=do_GET
+    def do_POST(self):
+        with self.running_lock:Handler.running+=1
+        try:return self.do_GET()
+        finally:
+            with self.running_lock:Handler.running-=1
 if __name__=='__main__':
     os.umask(0o077)
     if len(sys.argv)<2:raise ValueError('Usage: router.py COMMAND')
@@ -1235,6 +1292,8 @@ if __name__=='__main__':
         set_hybrid_model(sys.argv[2])
     elif sys.argv[1]=='model-options':print(json.dumps(model_options(),ensure_ascii=False))
     elif sys.argv[1]=='set-visibility':print(json.dumps(set_visibility(json.load(sys.stdin))))
+    elif sys.argv[1]=='ollama':print(json.dumps(ollama_command(sys.argv[2:]),ensure_ascii=False))
+    elif sys.argv[1]=='quit-status':print(json.dumps(quit_status()))
     elif sys.argv[1]=='install-plugin':print(install_plugin())
     elif sys.argv[1]=='desktop-dirs':print(json.dumps([str(DESKTOP_DIR),str(GATEWAY_DIR)]))
     elif sys.argv[1]=='claude-plan':print(claude_ready())

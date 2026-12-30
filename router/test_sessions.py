@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import isolated_home
-import codex_sessions
+import sessions
 import router as r
 
 FAKE = '''#!{python}
@@ -54,10 +54,9 @@ class SessionTests(unittest.TestCase):
         self.binary = root / 'codex'
         self.binary.write_text(FAKE.format(python=sys.executable))
         self.binary.chmod(0o700)
-        sessions = codex_sessions.Sessions()
-        self.sessions = sessions
-        self.addCleanup(sessions.close)
-        for context in (patch.object(r, 'SESSIONS', sessions), patch.dict(os.environ, {'FAKE_LOG': str(self.log)}),
+        self.sessions = sessions.Sessions()
+        self.addCleanup(self.sessions.close)
+        for context in (patch.object(r, 'SESSIONS', self.sessions), patch.dict(os.environ, {'FAKE_LOG': str(self.log)}),
                         patch.multiple(r, STATE=root / 'state', CONFIG=root / 'state/config.json')):
             context.__enter__()
             self.addCleanup(context.__exit__, None, None, None)
@@ -84,12 +83,12 @@ class SessionTests(unittest.TestCase):
         self.assertNotIn('tool_use"', text)
         self.assertNotIn('replacement_system', text)
         self.assertEqual(self.events('turn')[1]['effort'], 'high')
-        self.assertEqual(usage, {'input': 100, 'output': 10, 'cached': 100, 'measured': True})
+        self.assertEqual(usage, {'input': 100, 'output': 10, 'cached': 100, 'measured': True, 'cache_basis': {'input': 100, 'cached': 100}})
 
     def test_changed_tools_and_system_are_sent_as_updates(self):
         self.ask([user('one')], tools=[{'name': 'A'}, {'name': 'B'}])
         self.ask([user('one'), {'role': 'assistant', 'content': 'ok'}, user('two')], system='new rules', tools=[{'name': 'A'}, {'name': 'C'}])
-        update = json.loads(self.events('turn')[1]['text'][len(codex_sessions.CONTINUE):])
+        update = json.loads(self.events('turn')[1]['text'][len(sessions.CONTINUE):])
         self.assertEqual(update['messages'], [{'role': 'user', 'content': {'type': 'text', 'text': 'two'}}])
         self.assertEqual(update['added_or_changed_tools'], [{'name': 'C'}])
         self.assertEqual(update['removed_tools'], ['B'])

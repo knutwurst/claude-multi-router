@@ -2,8 +2,9 @@ import type { EngineInterface, Hook, HttpResponse } from 'claude-code'
 import type { Mode, RouterModel, Thinking, WorkerRoute } from '../types'
 import { route } from './settings'
 import { getChat, updateView } from './runtime'
-import { getConnection, prepareRequest, RouterConnectionError, RouterRequestError } from './gateway'
+import { getConnection, prepareRequest, RouterConnectionError, RouterRequestError, setLoaded } from './gateway'
 import type { Connection } from './gateway'
+import { reloadedTokens } from './cache'
 import { matchingReply, type Body, toolResultsMatch, withoutUnsignedThinking } from './route'
 import { allowNativeModel, isClaudeModel } from './models'
 
@@ -74,18 +75,21 @@ function label(model: string): string {
   return model.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200)
 }
 
+const CACHE_IGNORED = 'Stopped to protect your limit: the service ignored the cache twice in a row and charged the chat again. Send your message again to continue anyway.'
+
 async function fail($: EngineInterface, run: Run, phase: string, reason: string, response?: HttpResponse) {
   const status = response?.status
   const firstFailure = !run.failure
   const detail = status === 429 ? 'Rate limit reached. Try again later or choose another model.'
     : status === 401 || status === 403 ? 'Router authorization failed. Check sign-in.'
     : status === 404 && phase === 'preparation' ? 'Router could not find this model. Check the model in Settings.'
+    : status === 422 ? CACHE_IGNORED
     : status === 413 ? 'The request is too large. Shorten the conversation and try again.'
     : status !== undefined && status >= 500 ? 'Router is unavailable. Try again later.'
     : phase === 'history' && !run.worker && reason === PARTIAL_REQUEST ? `${reason} Retry this message. If it happens again, start a new conversation.`
     : phase === 'history' ? `${reason} ${run.workflow ? 'Rerun the workflow.' : run.worker ? 'Rerun this subagent.' : 'Start a new conversation.'}`
     : reason
-  run.failure = phase === 'connection' ? detail
+  run.failure = phase === 'connection' || status === 422 ? detail
     : phase === 'history' ? `Router history failed: ${detail}`
     : `Router ${phase} failed${status ? ` (HTTP ${status})` : ''}: ${detail} Choose a model with /router model, then start a new turn.`
   const model = label(run.model)
@@ -246,6 +250,13 @@ export async function* executionStep($: EngineInterface, e: Parameters<Hook<'tur
   try {
     const result = yield* next(e)
     if (result.stopReason && !next.signal?.aborted) run.routing ??= 'missed'
+    const connection = run.connection
+    if (run.request === 'accepted' && connection?.provider === 'ollama' && result.usage && !next.signal?.aborted) {
+      const model = run.model.slice('ollama-local:'.length)
+      const reloaded = reloadedTokens(JSON.stringify([run.sessionId, loop, model]), result.usage)
+      if (reloaded) $.ui.log(`Ollama did not reuse its cache and read ${reloaded.toLocaleString('en-US')} tokens again (${model}).`, { to: 'transcript' })
+      await setLoaded($, connection, model).catch(() => undefined)
+    }
     return result
   } catch (error) {
     if (run.request === 'accepted' && !run.failure && !next.signal?.aborted) await fail($, run, 'stream', 'The response was interrupted before it finished.')

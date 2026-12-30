@@ -22,6 +22,7 @@ cat > "$staged_bundle/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>io.github.claude-multi-router.desktop</string>
 <key>CFBundleName</key><string>Claude Multi Router</string>
 <key>CFBundleDisplayName</key><string>Claude Multi Router</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
@@ -31,11 +32,14 @@ cat > "$staged_bundle/Contents/Info.plist" <<'PLIST'
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
-cp router/router.py router/codex_sessions.py "$staged_bundle/Contents/Resources/"
+cp router/router.py router/sessions.py router/cache_guard.py router/ollama.py "$staged_bundle/Contents/Resources/"
 mkdir "$staged_bundle/Contents/Resources/plugin"
 (cd plugin && cp -R .claude-plugin hooks types assets README.md LICENSE "$staged_bundle/Contents/Resources/plugin/")
 rm -rf "$staged_bundle/Contents/Resources/plugin/.claude-plugin/types"
 xcrun swiftc -swift-version 5 -O -module-cache-path "$target/.build/module-cache" app/*.swift -o "$staged_bundle/Contents/MacOS/ClaudeMultiRouter"
+mkdir "$build_dir/AppIcon.iconset"
+"$staged_bundle/Contents/MacOS/ClaudeMultiRouter" --export-icon "$build_dir/AppIcon.iconset"
+iconutil -c icns "$build_dir/AppIcon.iconset" -o "$staged_bundle/Contents/Resources/AppIcon.icns"
 codesign --force --sign - "$staged_bundle"
 codesign --verify --deep --strict "$staged_bundle"
 if [[ -e "$bundle" ]]; then

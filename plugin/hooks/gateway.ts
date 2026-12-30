@@ -1,3 +1,4 @@
+import { withoutBillingHeader } from './cache'
 import type { EngineInterface, HttpInit, HttpResponse } from 'claude-code'
 import type { RouterModel, Thinking } from '../types'
 import type { Body } from './route'
@@ -15,7 +16,7 @@ export class RouterConnectionError extends Error {
   }
 }
 
-async function readSettings($: EngineInterface): Promise<{ port?: unknown; gateway_token?: unknown; ollama?: unknown }> {
+async function readSettings($: EngineInterface): Promise<{ port?: unknown; gateway_token?: unknown; ollama?: unknown; ollama_keep?: unknown }> {
   const directory = await $.env.get('CLAUDE_MULTI_ROUTER_HOME')
   const home = await $.env.get('HOME')
   if (!directory && !home?.startsWith('/')) throw new Error('The user home directory is unavailable.')
@@ -24,6 +25,30 @@ async function readSettings($: EngineInterface): Promise<{ port?: unknown; gatew
 
 export async function ollamaEnabled($: EngineInterface): Promise<boolean> {
   return (await readSettings($).catch(() => undefined))?.ollama !== false
+}
+
+async function keepAlive($: EngineInterface): Promise<string | number> {
+  const minutes = (await readSettings($).catch(() => undefined))?.ollama_keep
+  if (minutes === -1) return -1
+  return `${typeof minutes === 'number' && Number.isInteger(minutes) && minutes > 0 ? minutes : 30}m`
+}
+
+export async function setLoaded($: EngineInterface, connection: Connection, model: string, loaded = true): Promise<HttpResponse> {
+  return safeResponse(await $.http.fetch(`${connection.base}/api/generate`, {
+    method: 'POST', redirect: 'manual', headers: headers(connection), timeoutMs: 600_000,
+    body: JSON.stringify({ model, keep_alive: loaded ? await keepAlive($) : 0 }),
+  }))
+}
+
+export async function switchLoaded($: EngineInterface, name: string, loaded: boolean): Promise<string> {
+  const connection = await getConnection($, '', 'ollama-local:')
+  const { models, connectionIssue } = await discoverModels($, connection)
+  if (connectionIssue) throw new Error(connectionIssue)
+  const installed = models.map(row => row.name.slice('ollama-local:'.length))
+  const model = [name, `${name}:latest`].find(item => installed.includes(item))
+  if (!model) throw new Error(`Choose an installed Ollama model: ${installed.join(', ') || 'none found'}.`)
+  await setLoaded($, connection, model, loaded)
+  return model
 }
 
 export async function getConnection($: EngineInterface, _endpoint: string, model?: string): Promise<Connection> {
@@ -145,7 +170,7 @@ export async function prepareRequest(
     init: {
       method: 'POST', redirect: 'manual',
       headers: { ...headers(connection), 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ ...body, ...override, router_effort: isOllama ? undefined : selected, model: target, metadata: undefined, diagnostics: undefined, fallbacks: undefined, thread: undefined }),
+      body: JSON.stringify({ ...body, ...override, system: isOllama ? withoutBillingHeader(body.system) : body.system, router_effort: isOllama ? undefined : selected, model: target, metadata: undefined, diagnostics: undefined, fallbacks: undefined, thread: undefined }),
     },
   }
 }

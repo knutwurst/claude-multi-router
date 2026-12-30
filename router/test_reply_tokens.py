@@ -87,7 +87,7 @@ class ReplyTokenTests(unittest.TestCase):
                 def claude(_d, meter, _limits):
                     meter.update(input=41, output=12, measured=True)
                     return {'type': 'text', 'text': 'ok'}
-                with patch.object(r, 'claude', side_effect=claude), \
+                with patch.object(r, 'claude_request', side_effect=claude), \
                      patch.object(r, '_record_usage'):
                     with patch.object(r.json, 'loads', return_value={'stream': streaming, 'model': 'claude'}):
                         handler.do_GET()

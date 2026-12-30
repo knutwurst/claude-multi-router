@@ -7,8 +7,6 @@ final class ModelSettings: NSObject {
         let button: NSButton
     }
 
-    private final class FlippedView: NSView { override var isFlipped: Bool { true } }
-
     private var entries: [Entry] = []
     private var sheet: NSWindow?
     private weak var parent: NSWindow?
@@ -58,7 +56,7 @@ final class ModelSettings: NSObject {
         scroll.documentView = document
         let title = NSTextField(labelWithString: "Models in the list")
         title.font = .systemFont(ofSize: 16, weight: .semibold)
-        let detail = NSTextField(wrappingLabelWithString: "Unchecked services and models disappear from the plugin and from Router mode. Chats that still use them stop with an error until you choose another model.")
+        let detail = NSTextField(wrappingLabelWithString: "Unchecked services and models disappear from the plugin and from Third-party mode. Chats that still use them stop with an error until you choose another model.")
         detail.font = .systemFont(ofSize: 11)
         detail.textColor = .secondaryLabelColor
         message.font = .systemFont(ofSize: 11)
@@ -115,7 +113,7 @@ final class ModelSettings: NSObject {
         for entry in entries where entry.model != nil { entry.button.isEnabled = enabled.contains(entry.provider) }
         let usable = entries.contains { $0.model != nil && $0.button.state == .on && enabled.contains($0.provider) }
         saveButton.isEnabled = usable
-        message.stringValue = usable ? "" : "Keep at least one Router model enabled."
+        message.stringValue = usable ? "" : "Keep at least one Third-party model enabled."
     }
 
     private func setBusy(_ busy: Bool) {

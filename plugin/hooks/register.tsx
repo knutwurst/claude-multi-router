@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { modelForMode } from './settings'
 import type { Preferences, Thinking } from '../types'
-import { getConnection, RouterConnectionError, showModel } from './gateway'
+import { getConnection, RouterConnectionError, showModel, switchLoaded } from './gateway'
 import { isReachable, loadCatalog } from './discovery'
 import { endChat, getChat, notice, readView, saveChat, updateView } from './runtime'
 import { modeLabels, renderUI, renderWelcome } from './ui'
@@ -106,7 +106,7 @@ export const register: Register = on => {
   })
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'router', description: 'Choose a Router model and reasoning effort for this chat', argumentHint: '[model [ID] | ollama NAME | effort default|low|medium|high|xhigh|max|ultra|persistent|off|on | full | subagent | off]', immediate: true })
+    await $.command.register({ name: 'router', description: 'Choose a Router model and reasoning effort for this chat', argumentHint: '[model [ID] | ollama NAME | load [NAME] | unload [NAME] | effort default|low|medium|high|xhigh|max|ultra|persistent|off|on | full | subagent | off]', immediate: true })
     const started = await next(e)
     await refresh($).catch(() => undefined)
     watcher?.cancel()
@@ -146,6 +146,12 @@ export const register: Register = on => {
         else await refresh($, 'picker')
         return {}
       }
+      if (command === 'load' || command === 'unload') {
+        const current = (await getChat($, 'cached')).route.model
+        const name = rest.join(' ') || (current?.startsWith('ollama-local:') ? current.slice('ollama-local:'.length) : '')
+        const model = await switchLoaded($, name, command === 'load')
+        return { text: command === 'load' ? `Ollama · ${model} is loaded.` : `Ollama · ${model} is unloaded.`, isTextDisplayOnly: true }
+      }
       let saved
       if (command === 'ollama' && rest.length) saved = await persist($, { model: 'ollama-local:' + rest.join(' ') })
       else if (command === 'model') saved = await persist($, { model: e.args.trim().slice(command.length).trim() })
@@ -161,7 +167,7 @@ export const register: Register = on => {
       else if (!rest.length && command === 'off') saved = await persist($, { enabled: false })
       else if (!rest.length && (command === 'full' || command === 'subagent')) {
         saved = await persist($, { mode: command === 'full' ? 'full' : 'subagent', enabled: true })
-      } else throw new Error('Usage: /router model [ID], /router ollama NAME, /router effort default|low|medium|high|xhigh|max|ultra|persistent|off|on, /router full, /router subagent, or /router off.')
+      } else throw new Error('Usage: /router model [ID], /router ollama NAME, /router load [NAME], /router unload [NAME], /router effort default|low|medium|high|xhigh|max|ultra|persistent|off|on, /router full, /router subagent, or /router off.')
       if (await $.env.get('CLAUDE_CODE_ENTRYPOINT') === 'claude-desktop') return {}
       const { mode, model } = saved.route
       if (mode === 'off') return { text: 'Router · Off · Claude Code uses its own model for this chat and its subagents.', isTextDisplayOnly: true }

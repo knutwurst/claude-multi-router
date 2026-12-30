@@ -129,7 +129,7 @@ class UnifiedCatalogTests(unittest.TestCase):
         self.config.write_text(json.dumps({'gateway_token': 'token', 'settings': {'port': r.PORT},
             'all_models': [old, 'claude:sonnet'], 'all_routes': kept,
             'all_labels': {x['name']: x['labelOverride'] for x in models}}))
-        with patch.object(r, 'claude', return_value={'type': 'text', 'text': 'ok'}) as claude, patch.object(r, '_record_usage'):
+        with patch.object(r, 'claude_request', return_value={'type': 'text', 'text': 'ok'}) as claude, patch.object(r, '_record_usage'):
             handler = self.handler('/all/v1/messages', {'model': 'claude:sonnet', 'messages': []})
             handler.do_POST()
         self.assertEqual(handler.replies[0][0], 200)
@@ -233,9 +233,9 @@ class UnifiedCatalogTests(unittest.TestCase):
             if tag=='pool-hybrid':a[1].update(workers_started=2,workers_completed=1,actual_model='confirmed-model')
             return {'type': 'text', 'text': tag}
         with patch.object(r, 'codex_ready', return_value='/codex'), \
-             patch.object(r, 'codex_call', side_effect=lambda *a, **kw: result('codex', *a, **kw)), \
+             patch.object(r, 'codex_request', side_effect=lambda *a, **kw: result('codex', *a, **kw)), \
              patch.object(r, 'hybrid', side_effect=lambda *a, **kw: result('pool-hybrid', *a, **kw)), \
-             patch.object(r, 'claude', side_effect=lambda *a, **kw: result('claude', *a, **kw)), \
+             patch.object(r, 'claude_request', side_effect=lambda *a, **kw: result('claude', *a, **kw)), \
              patch.object(r, '_record_usage') as record, \
              patch('urllib.request.urlopen') as urlopen:
             urlopen.return_value.__enter__.return_value.read.return_value = b'{"content":[]}'

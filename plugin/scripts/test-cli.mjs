@@ -10,6 +10,8 @@ import { gunzipSync } from 'node:zlib'
 
 const home = await mkdtemp(join(tmpdir(), 'router-cli-'))
 const requests = []
+const kept = []
+const events = []
 const routes = () => requests.map(request => request.provider)
 const server = createServer(async (req, res) => {
   const chunks = []
@@ -24,6 +26,10 @@ const server = createServer(async (req, res) => {
   if (req.url === '/all/v1/models') {
     assert.equal(req.headers.authorization, 'Bearer fixture-router')
     return res.end(JSON.stringify({data: [{id: 'opaque:1', display_name: 'Fixture Pool', reasoning_efforts: ['low','medium','high']}]}))
+  }
+  if (req.url === '/api/generate') {
+    kept.push(JSON.parse(Buffer.concat(chunks)))
+    return res.end('{}')
   }
   if (!req.url.split('?')[0].endsWith('/v1/messages')) return res.writeHead(404).end('{}')
   const bytes = Buffer.concat(chunks)
@@ -61,7 +67,7 @@ const server = createServer(async (req, res) => {
   res.writeHead(200, { 'content-type': 'text/event-stream' })
   const send = (type, data = {}) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
   send('message_start', { message: { id: 'msg_' + requests.length, type: 'message', role: 'assistant', model: body.model,
-    content: [], usage: { input_tokens: 10, output_tokens: 0 } } })
+    content: [], usage: { input_tokens: req.url === '/v1/messages' ? 10000 + requests.length : 10, output_tokens: 0 } } })
   let index = 0
   function content(content_block, delta) {
     send('content_block_start', { index, content_block })
@@ -102,6 +108,7 @@ async function chat(prompts, resume, desktop, routed) {
   try {
     for await (const line of createInterface({ input: child.stdout })) {
       const event = JSON.parse(line)
+      events.push(line)
       if (event.type !== 'result') continue
       if (prompts[index].endsWith('-request')) {
         assert.ok(event.is_error || event.subtype !== 'success')
@@ -161,8 +168,11 @@ try {
   assert.ok(requests.length >= start + 6)
   assert.ok(routes().slice(start).every(route => route === 'opaque:1'))
   await rm(join(dir, 'plugin.json'))
-  await chat(['/router ollama fixture:local', 'local-chat', '/router off', 'native'])
-  assert.deepEqual(routes().slice(-2), ['fixture:local', 'Claude'])
+  await chat(['/router ollama fixture:local', 'local-chat', '/router load', 'local-again', '/router unload fixture:local', '/router off', 'native'])
+  assert.deepEqual(routes().slice(-3), ['fixture:local', 'fixture:local', 'Claude'])
+  assert.deepEqual(kept, ['30m', '30m', '30m', 0].map(keep_alive => ({ model: 'fixture:local', keep_alive })))
+  for (const { body } of requests.slice(-3, -1)) assert.ok(!JSON.stringify(body.system).includes('x-anthropic-billing-header'))
+  assert.equal(events.filter(line => line.includes('Ollama did not reuse its cache')).length, 1)
   console.log('CLI routing OK, including simulated Desktop session IDs', routes())
 } finally {
   server.close()

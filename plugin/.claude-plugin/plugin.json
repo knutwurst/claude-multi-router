@@ -1,7 +1,7 @@
 {
   "name": "router",
   "displayName": "Claude Multi Router",
-  "version": "0.6.0",
+  "version": "0.6.4",
   "description": "Route Claude Code chats and subagents through the local Claude Multi Router gateway.",
   "icon": "./assets/router.svg",
   "types": "./types/index.d.ts",

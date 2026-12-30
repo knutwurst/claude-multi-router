@@ -1,0 +1,136 @@
+import AppKit
+
+enum Design {
+    static let width: CGFloat = 768
+    static let margin: CGFloat = 22
+
+    static func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor, digits: Bool = false) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = digits ? .monospacedDigitSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+        field.textColor = color
+        field.lineBreakMode = .byTruncatingTail
+        return field
+    }
+
+    static func drawRoutes(in rect: NSRect, color: NSColor, accent: NSColor, lineWidth: CGFloat, dot: CGFloat) {
+        let start = NSPoint(x: rect.minX + dot, y: rect.midY)
+        let ends = [rect.maxY - dot, rect.midY, rect.minY + dot].map { NSPoint(x: rect.maxX - dot, y: $0) }
+        color.setStroke()
+        for end in ends {
+            let path = NSBezierPath()
+            path.lineWidth = lineWidth
+            path.lineCapStyle = .round
+            path.move(to: start)
+            path.curve(to: end, controlPoint1: NSPoint(x: rect.midX, y: start.y), controlPoint2: NSPoint(x: rect.midX, y: end.y))
+            path.stroke()
+        }
+        func fill(_ center: NSPoint, _ radius: CGFloat, _ color: NSColor) {
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)).fill()
+        }
+        ends.forEach { fill($0, dot, color) }
+        fill(start, dot * 1.25, accent)
+    }
+
+    static func statusIcon() -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 16), flipped: false) { rect in
+            drawRoutes(in: rect.insetBy(dx: 1, dy: 1.5), color: .black, accent: .black, lineWidth: 1.4, dot: 1.9)
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Claude Multi Router"
+        return image
+    }
+
+    static func appIcon(_ side: CGFloat) -> NSImage {
+        NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            let unit = side / 128
+            let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 12 * unit, dy: 12 * unit), xRadius: 24 * unit, yRadius: 24 * unit)
+            NSGradient(starting: NSColor(srgbRed: 0.17, green: 0.30, blue: 0.47, alpha: 1), ending: NSColor(srgbRed: 0.07, green: 0.13, blue: 0.23, alpha: 1))?.draw(in: shape, angle: -90)
+            drawRoutes(in: rect.insetBy(dx: 33 * unit, dy: 37 * unit), color: .white, accent: NSColor(srgbRed: 0.36, green: 0.84, blue: 0.74, alpha: 1), lineWidth: 5.5 * unit, dot: 6.5 * unit)
+            return true
+        }
+    }
+
+    static func exportIcon(to folder: String) throws {
+        for size in [16, 32, 128, 256, 512] {
+            for scale in [1, 2] {
+                let pixels = size * scale
+                guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { continue }
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+                appIcon(CGFloat(pixels)).draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
+                NSGraphicsContext.restoreGraphicsState()
+                let name = "icon_\(size)x\(size)\(scale == 2 ? "@2x" : "").png"
+                try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name))
+            }
+        }
+    }
+}
+
+final class Surface: NSView {
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        NSColor.controlBackgroundColor.setFill()
+        path.fill()
+        NSColor.separatorColor.setStroke()
+        path.stroke()
+    }
+}
+
+final class Divider: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.separatorColor.setFill()
+        bounds.fill()
+    }
+}
+
+final class IconTile: NSView {
+    private let tint: NSColor
+    init(symbol: String, tint: NSColor, label: String) {
+        self.tint = tint
+        super.init(frame: NSRect(x: 0, y: 0, width: 26, height: 26))
+        let icon = NSImageView(frame: bounds)
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+        icon.contentTintColor = tint
+        icon.imageScaling = .scaleNone
+        addSubview(icon)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        tint.withAlphaComponent(0.16).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+    }
+}
+
+final class Meter: NSView {
+    private let fraction: Double
+    private let tint: NSColor
+    init(frame: NSRect, fraction: Double, tint: NSColor) {
+        self.fraction = min(1, max(0, fraction))
+        self.tint = tint
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.levelIndicator)
+        setAccessibilityValue("\(Int(self.fraction * 100)) percent")
+    }
+    required init?(coder: NSCoder) { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2
+        NSColor.labelColor.withAlphaComponent(0.1).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        guard fraction > 0 else { return }
+        tint.setFill()
+        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: max(bounds.height, bounds.width * fraction), height: bounds.height), xRadius: radius, yRadius: radius).fill()
+    }
+}
+
+final class StatusDot: NSView {
+    var color: NSColor = .tertiaryLabelColor { didSet { needsDisplay = true } }
+    override var intrinsicContentSize: NSSize { NSSize(width: 8, height: 8) }
+    override func draw(_ dirtyRect: NSRect) {
+        color.setFill()
+        NSBezierPath(ovalIn: NSRect(x: 0, y: bounds.midY - 4, width: 8, height: 8)).fill()
+    }
+}
