@@ -106,12 +106,10 @@ try {
     'the app drops pictures inside buttons, so the text shows the active mode')
   assert.equal(shown({ ...base, mode: 'subagent' })[1][0][1], '● Subagents')
   for (const state of [unset, { ...base, model: 'plain' }]) {
-    const bar = draft(state).children[0]
-    assert.equal(bar.props.flexWrap, 'wrap', 'a narrow draft wraps')
-    for (const slot of bar.children) {
-      assert.equal(slot.props.flexShrink, 0, `${slot.props.key} never gets narrower than its text`)
-      assert.equal(slot.props.width, undefined, `${slot.props.key} is as wide as its text`)
-    }
+    const slots = controls(draft(state))
+    assert.deepEqual(slots.map(slot => slot.props.width), [undefined, 15, 7, 11, undefined], 'service and effort keep a fixed width')
+    for (const slot of slots) assert.equal(slot.props.flexShrink, 0, `${slot.props.key} never gets narrower than its text`)
+    assert.ok(named(draft(state), 'Text').every(node => node.props.size === 'footnote'), 'the mode buttons are small')
   }
   assert.ok(!named(draft(unset, { openMenu: { key: 'model' } }), 'Button').some(node => node.props.key === 'model-option-'), 'the placeholder is no choice')
   await press(draft(unset), 'model')
@@ -120,7 +118,28 @@ try {
   await press(draft(base, { openMenu: { key: 'reasoning-effort' } }), 'reasoning-effort-option-low')
   assert.deepEqual(calls, [['setOpenMenu', { key: 'model' }], ['setOpenMenu', null], ['setModel', 'pool'],
     ['setOpenMenu', null], ['setModel', 'plain'], ['setOpenMenu', null], ['setEffort', 'low']])
-  if (process.env.ROUTER_DRAFT_DUMP) await writeFile(process.env.ROUTER_DRAFT_DUMP, JSON.stringify([draft({ ...base, model: 'plain', enabled: false }, { isConnected: true }), draft(base, { isConnected: true }), draft({ ...base, model: 'plain' }, { isConnected: true, openMenu: { key: 'model' } })]))
+  const draftAt = (state, columns, list = models, extra = {}) => renderUI($, { surface: 'desktop', component: 'AbovePrompt', requestId: 'above-prompt-draft', props: { bodyColumns: columns, maxRows: 12 } },
+    { preferences: state, route: route(state), models: list, notice: '', endpoint: '', isConnected: true, ...extra }, actions)
+  const title = tree => named(tree, 'Button').find(node => node.props.key === 'model').props.label
+  assert.equal(title(draftAt({ ...base, model: 'plain' }, 71)), 'deepseek-v4-pro ▾', 'the usual width shows the whole name')
+  assert.match(title(draftAt({ ...base, model: 'plain' }, 55)), /^deep.*… ▾$/, 'a narrow bar shortens the name')
+  for (const key of ['service', 'model', 'reasoning-effort']) {
+    const tree = draftAt(base, 71, models, { openMenu: { key } })
+    assert.deepEqual(tree.children.map(node => node.props.key), ['controls', 'draft-list'], 'an open list sits below the buttons')
+    assert.ok(!named(tree.children[0], 'Button').some(node => node.props.key.includes('-option-')), 'an open list never widens the row')
+  }
+  if (process.env.ROUTER_DRAFT_DUMP) {
+    const efforts = ['low', 'medium', 'high', 'xhigh']
+    const all = ['DeepSeek · deepseek-v4-pro', 'DeepSeek · deepseek-flash', 'Codex · gpt-6-luna', 'Codex · gpt-5.6-luna', 'Codex with Pool · gpt-6-luna', 'Codex with Pool · gpt-5.6-luna', 'Pool only · gpt-5.6-luna', 'Codex with Pool · a-very-long-model-name-2027'].map(name => ({ name, displayName: name, efforts }))
+    const rows = []
+    for (const width of [820, 740, 656, 620, 580, 540, 500, 460, 420]) for (const model of [null, ...all.map(one => one.name)]) for (const fullEffort of [null, 'xhigh']) for (const mode of ['off', 'subagent', 'full']) {
+      if (!model && (fullEffort || mode !== 'off')) continue
+      const state = { ...base, model, fullEffort, enabled: mode !== 'off', mode: mode === 'off' ? 'full' : mode }
+      const ordered = model ? all : all.slice(4)
+      for (const key of [undefined, 'service', 'model', 'reasoning-effort']) rows.push({ width, model, fullEffort, mode, open: key ?? '', tree: draftAt(state, Math.trunc((width - 24) / 8.8), ordered, key ? { openMenu: { key } } : {}) })
+    }
+    await writeFile(process.env.ROUTER_DRAFT_DUMP, JSON.stringify(rows))
+  }
   if (process.env.ROUTER_UI_DUMP) await writeFile(process.env.ROUTER_UI_DUMP, JSON.stringify([render({ ...base, enabled: false }, { isConnected: true }), render({ ...base, mode: 'subagent' }, { isConnected: true }), render({ ...base, model: 'plain' }, { isConnected: true }), render(base, { isConnected: false })]))
   console.log('Router bar layout tests passed')
 } finally { await rm(temp, { recursive: true, force: true }) }

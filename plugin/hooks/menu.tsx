@@ -4,6 +4,8 @@ import type { OpenMenu } from '../types'
 export type Menu = {
   key: string
   label?: string
+  title?: string
+  part?: 'button' | 'list'
   value: string
   options: { value: string; label: string }[]
   searchable?: boolean
@@ -27,7 +29,7 @@ export function pickerMenu($: EngineInterface, e: RenderInput<'AbovePrompt' | 'P
   const { Box, Button, Input, Text } = $.ui.resolve(e)
   const { key, label, value, onSelect } = menu
   const selectedLabel = menu.options.find(one => one.value === value)?.label ?? value
-  const title = [label, selectedLabel].filter(Boolean).join(': ')
+  const title = menu.title ?? [label, selectedLabel].filter(Boolean).join(': ')
   const isOpen = open?.key === key
   const query = isOpen ? open.query ?? '' : ''
   const choices = menu.options.filter(one => one.value)
@@ -45,31 +47,33 @@ export function pickerMenu($: EngineInterface, e: RenderInput<'AbovePrompt' | 'P
   const button = (one: Menu['options'][number]) => (
     <Button key={`${key}-option-${one.value}`} plain label={`${one.value === value ? '✓ ' : '  '}${one.label}`} onPress={pick(one.value)} />
   )
+  const list = () => (
+    <Box key={`${key}-list`} flexDirection="column" flexShrink={0} paddingX={1}>
+      {menu.searchable ? <Input key={`${key}-search`} placeholder={'Search models'} value={query} autoFocus submitLabel=""
+        onInput={query => setOpen({ key, query })}
+        onSubmit={text => {
+          const found = menu.options.filter(one => matches(one, text))
+          const choice = soleMatch(found, text)
+          return choice ? pick(choice.value)() : setOpen({ key, query: text })
+        }} /> : null}
+      {options.length === 0 ? <Text dimColor>{'No models found'}</Text> : virtual ? (
+        <Box key={`${key}-results`} flexDirection="column" alignItems="flex-start" flexShrink={0}>
+          {first > 0 ? <Box key="before" height={first} flexShrink={0} /> : null}
+          {options.slice(first, end).map(one => (
+            <Box key={`row-${one.value}`} height={1} flexShrink={0}>{button(one)}</Box>
+          ))}
+          {end < options.length ? <Box key="after" height={options.length - end} flexShrink={0} /> : null}
+        </Box>
+      ) : options.map(button)}
+    </Box>
+  )
+  if (menu.part === 'list') return list()
   return (
     <Box key={`${key}-menu`} flexDirection="column" alignItems="flex-start">
       {e.component === 'Pane' ? <Text weight="bold">{label}  <Text dimColor>{'↑↓ move · Enter select · Esc close'}</Text></Text> :
         <Button key={key} plain label={`${title}${isOpen ? ' ▴' : ' ▾'}`}
           onPress={() => setOpen(isOpen ? null : { key })} />}
-      {isOpen ? (
-        <Box key={`${key}-list`} flexDirection="column" flexShrink={0} paddingX={1}>
-          {menu.searchable ? <Input key={`${key}-search`} placeholder={'Search models'} value={query} autoFocus submitLabel=""
-            onInput={query => setOpen({ key, query })}
-            onSubmit={text => {
-              const found = menu.options.filter(one => matches(one, text))
-              const choice = soleMatch(found, text)
-              return choice ? pick(choice.value)() : setOpen({ key, query: text })
-            }} /> : null}
-          {options.length === 0 ? <Text dimColor>{'No models found'}</Text> : virtual ? (
-            <Box key={`${key}-results`} flexDirection="column" alignItems="flex-start" flexShrink={0}>
-              {first > 0 ? <Box key="before" height={first} flexShrink={0} /> : null}
-              {options.slice(first, end).map(one => (
-                <Box key={`row-${one.value}`} height={1} flexShrink={0}>{button(one)}</Box>
-              ))}
-              {end < options.length ? <Box key="after" height={options.length - end} flexShrink={0} /> : null}
-            </Box>
-          ) : options.map(button)}
-        </Box>
-      ) : null}
+      {isOpen && menu.part !== 'button' ? list() : null}
     </Box>
   )
 }
