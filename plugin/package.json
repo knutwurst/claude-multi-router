@@ -1,12 +1,12 @@
 {
   "name": "router",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "node scripts/build.mjs --check",
-    "test": "npm run build && node scripts/test-routing.mjs",
+    "test": "npm run build && node scripts/test-routing.mjs && node scripts/test-ui.mjs",
     "test:cli": "npm run build && node scripts/test-cli.mjs",
     "validate": "node scripts/build.mjs --validate"
   },

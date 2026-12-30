@@ -6,7 +6,7 @@ import type { Preferences, SavedPreferences, ViewState } from '../types'
 const empty: ViewState = {
   owner: '',
   preferences: initial,
-  models: [], endpoint: '', settingsOpen: false, openMenu: null, notice: '',
+  models: [], endpoint: '', openMenu: null, notice: '',
 }
 const view = atom({ plugin: 'router', key: 'view' } as const, empty, { shape: 'view-v2' })
 
@@ -92,7 +92,6 @@ export async function saveChat($: EngineInterface, id: string, patch: Partial<Pr
     if (id === await $.session.id()) {
       active = { id, selected, stored: true }
       await updateView($, state => state.owner !== id ? state : { ...state, preferences, notice: '',
-        openMenu: !state.settingsOpen && state.openMenu?.key === 'model' && !selected.route.main ? null : state.openMenu,
         routingWarning: 'enabled' in patch || patch.model ? undefined : state.routingWarning })
     }
     return selected

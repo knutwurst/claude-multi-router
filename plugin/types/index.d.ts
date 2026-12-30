@@ -38,7 +38,6 @@ export type ViewState = {
   routerThread?: boolean
   workers?: WorkerRoute[]
   endpoint: string
-  settingsOpen: boolean
   openMenu?: OpenMenu
   pickerQuery?: string
   modelWindow?: ModelWindow

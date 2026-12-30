@@ -30,7 +30,6 @@ async function refresh($: EngineInterface, reason: 'session' | 'picker' = 'sessi
   if (reason === 'session') refreshedSession = owner
   try {
     const chat = await getChat($)
-    if (reason === 'session' && !chat.preferences.enabled) return
     const { models, connectionIssue } = await loadCatalog($, chat.preferences.enabled ? chat.route.model : undefined)
     if (version !== refreshVersion || await $.session.id() !== owner) return
     await updateView($, state => ({ ...state, models, connectionIssue }))
@@ -40,18 +39,13 @@ async function refresh($: EngineInterface, reason: 'session' | 'picker' = 'sessi
   }
 }
 
-async function openSettings($: EngineInterface, view: 'desktop' | 'settings' | 'model') {
-  await updateView($, current => ({ ...current, settingsOpen: true, openMenu: view === 'model' ? { key: 'model' } : null }))
-  if (view === 'desktop' || view === 'model') void refresh($, 'picker').catch(() => undefined)
-}
-
 async function showTerminalModels($: EngineInterface, owner?: string) {
   if (owner !== undefined && await $.session.id() !== owner) return
-  await updateView($, current => ({ ...current, settingsOpen: false, openMenu: null, pickerQuery: '' }))
+  await updateView($, current => ({ ...current, openMenu: null, pickerQuery: '' }))
   const opened = await $.ui.open({ id: 'router-model', title: 'Router models', focus: true, closeOnEscape: true, rows: 12 }).catch(() => undefined)
   if (!opened?.isPlaced) {
     await $.ui.close({ id: 'router-model' }).catch(() => undefined)
-    return openSettings($, 'model')
+    await updateView($, current => ({ ...current, openMenu: { key: 'model' } }))
   }
   void refresh($, 'picker').catch(() => undefined)
 }
@@ -68,8 +62,8 @@ async function persist($: EngineInterface, patch: Partial<Preferences>, owner?: 
   const confirmed = connection && patch.model ? await showModel($, connection, patch.model) : undefined
   if (id !== await $.session.id() || selection && selection !== selectionVersion) return getChat($, 'cached')
   const saved = await saveChat($, id, patch.model ? { ...patch,
-    ...(patch.model !== chat.route.model ? { fullEffort: undefined } : {}),
-    enabled: true, mode: chat.route.mode === 'subagent' ? 'subagent' : 'full' } : patch, chat)
+    ...(chat.preferences.fullEffort && !confirmed?.efforts.includes(chat.preferences.fullEffort) ? { fullEffort: undefined } : {}),
+    enabled: patch.enabled ?? true, mode: chat.route.mode === 'subagent' ? 'subagent' : 'full' } : patch, chat)
   if (selection !== undefined && id === await $.session.id()) {
     if (confirmed) await updateView($, state => state.owner !== id
       ? state : { ...state, models: state.models.some(m => m.name === confirmed.name) ? state.models.map(m => m.name === confirmed.name ? confirmed : m) : [...state.models, confirmed], connectionIssue: undefined })
@@ -135,9 +129,8 @@ export const register: Register = on => {
     try {
       const [command = '', ...rest] = e.args.trim().split(/\s+/)
       if (!command || (command === 'model' && !rest.length)) {
-        const surface = await commandSurface($)
-        if (command === 'model' && surface === 'terminal') await showTerminalModels($)
-        else await openSettings($, surface === 'desktop' ? 'desktop' : command === 'model' ? 'model' : 'settings')
+        if (await commandSurface($) === 'terminal') await showTerminalModels($)
+        else await refresh($, 'picker')
         return {}
       }
       let saved
@@ -160,7 +153,7 @@ export const register: Register = on => {
       const { mode, model } = saved.route
       if (mode === 'off') return { text: 'Router · Off · Claude Code uses its own model for this chat and its subagents.', isTextDisplayOnly: true }
       const current = await readView($)
-      return { text: `Router · ${modeLabels[mode]} · ${current.models.find(m => m.name === model)?.displayName ?? model} · Reasoning effort: ${saved.preferences.fullEffort ?? 'default'}. Chat context, project contents, and tool results may be sent to this service.`, isTextDisplayOnly: true }
+      return { text: `Router · ${modeLabels[mode]} · ${current.models.find(m => m.name === model)?.displayName ?? model} · Reasoning effort: ${saved.preferences.fullEffort ?? 'default'}.`, isTextDisplayOnly: true }
     } catch (error) { return { text: message(error), isTextDisplayOnly: true, exitCode: 1 } }
   })
 
@@ -172,6 +165,7 @@ export const register: Register = on => {
       const model = await getConnection($, chat.endpoint, main).then(connection => showModel($, connection, main)).catch(() => undefined)
       if (model?.vision === false) return { drop: 'Choose a Router model with image support to send an image.' }
     }
+    void refresh($, 'picker').catch(() => undefined)
     const result = await next(e)
     if (result.drop === undefined && chat.openMenu?.key === 'compact-mode') {
       await updateView($, current => current.owner === chat.owner && current.openMenu?.key === 'compact-mode'
@@ -225,15 +219,9 @@ export const register: Register = on => {
     const state = await getChat($, 'cached')
     const owner = state.owner
     return renderUI($, e, state, {
-      showTerminalModels: () => showTerminalModels($, owner),
       setMode: value => change($, value === 'never' ? { enabled: false } : { enabled: true, mode: value }, owner),
-      setModel: model => change($, { model }, owner),
+      setModel: model => change($, { model, enabled: state.preferences.enabled }, owner),
       setEffort: effort => change($, { fullEffort: effort === 'default' ? undefined : effort as Thinking }, owner),
-      toggleSettings: async () => {
-        if (await $.session.id() !== owner) return
-        if (!state.settingsOpen) return openSettings($, e.surface === 'desktop' ? 'desktop' : 'settings')
-        await updateView($, current => ({ ...current, settingsOpen: false, openMenu: null }))
-      },
       setOpenMenu: async openMenu => {
         if (await $.session.id() !== owner) return
         const openingModel = openMenu?.key === 'model' && (await readView($)).openMenu?.key !== 'model'

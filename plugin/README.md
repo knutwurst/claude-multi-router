@@ -10,12 +10,12 @@ The plugin adds `/router` to Claude Code in the terminal and in Claude Desktop's
 | `/router subagent` | Claude Code's own model | Router model |
 | `/router full` | Router model | Router model |
 
-- `/router` opens the settings bar.
-- `/router model` opens the model list. `/router model ID` selects a model by its ID.
+- The bar above the prompt holds the model, the reasoning effort and the mode: **Off**, **Subagents only** or **Full**.
+- `/router model` opens the model list in the terminal. `/router model ID` selects a model by its ID.
 - `/router effort high` changes the reasoning effort. `/router effort default` clears it.
 - `/router ollama NAME` selects a local Ollama model.
 
-New chats start with routing off. Claude Code saves your choice per chat. Selecting a model turns on full routing unless you chose subagent mode.
+New chats start with routing off. Claude Code saves your choice per chat. Picking a model in the bar keeps the mode you set. `/router model ID` turns on full routing unless you chose subagent mode.
 
 The app controls the list. Open **Models…** there to hide services or single models. Claude Desktop shows up to 64 entries in the plugin's picker.
 
