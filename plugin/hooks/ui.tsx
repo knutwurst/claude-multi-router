@@ -109,14 +109,17 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
         {isDesktop ? field({ key: 'service', value: service, options: services, onSelect: pickService }, serviceColumns) : null}
         {field({ key: 'model', value, options: models, searchable: true, onSelect: actions.setModel }, modelColumns)}
         {field({ key: 'reasoning-effort', value: effort, options: efforts, onSelect: actions.setEffort }, effortColumns)}
-        <Box key="mode" flexDirection="row" flexShrink={0} columnGap={isDesktop ? 0 : 1}>
-          {modes.map((one, index) => (
-            <Button key={`mode-${one.value}`} plain label={one.label} onPress={() => actions.setMode(one.value as Mode | 'never')}>
-              {isDesktop && Svg
-                ? <Svg source={sliderSegment(one.label, index, one.value === position)} alt={one.label} width={78} height={28} />
-                : <Text weight={one.value === position ? 'bold' : undefined} dimColor={one.value !== position}>{one.label}</Text>}
+        <Box key="mode" flexDirection="row" flexShrink={0} columnGap={isDraft ? 2 : isDesktop ? 0 : 1}>
+          {modes.map((one, index) => {
+            const isActive = one.value === position
+            // The draft also drops pictures inside buttons, so the text has to show the active mode.
+            const label = isDraft ? `${isActive ? '●' : '○'} ${one.label}` : one.label
+            return <Button key={`mode-${one.value}`} plain label={label} onPress={() => actions.setMode(one.value as Mode | 'never')}>
+              {isDesktop && Svg && !isDraft
+                ? <Svg source={sliderSegment(one.label, index, isActive)} alt={one.label} width={78} height={28} />
+                : <Text weight={isActive ? 'bold' : undefined} color={isDraft && isActive ? 'success' : undefined} dimColor={!isActive}>{label}</Text>}
             </Button>
-          ))}
+          })}
         </Box>
       </Box>
       {heldOff ? <Text key="held-off" color="warning">{HELD_OFF}</Text> : null}

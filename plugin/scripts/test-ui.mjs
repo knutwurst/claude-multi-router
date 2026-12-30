@@ -100,7 +100,11 @@ try {
   const press = (tree, key) => named(tree, 'Button').find(node => node.props.key === key).props.onPress()
   calls.length = 0
   assert.equal(named(draft(unset), 'Select').length, 0, 'the app drops Select before the first message')
-  assert.deepEqual(named(draft(unset), 'Button').map(node => node.props.label), ['Codex with Pool ▾', 'Select a model ▾', 'Default ▾', 'Off', 'Subagents', 'On'])
+  assert.deepEqual(named(draft(unset), 'Button').map(node => node.props.label), ['Codex with Pool ▾', 'Select a model ▾', 'Default ▾', '● Off', '○ Subagents', '○ On'])
+  const shown = state => named(draft(state), 'Button').slice(-3).map(node => flat(node).slice(1).map(one => [one.type, one.children.join(''), one.props.weight, one.props.dimColor]))
+  assert.deepEqual(shown(base), [[['Text', '○ Off', undefined, true]], [['Text', '○ Subagents', undefined, true]], [['Text', '● On', 'bold', false]]],
+    'the app drops pictures inside buttons, so the text shows the active mode')
+  assert.equal(shown({ ...base, mode: 'subagent' })[1][0][1], '● Subagents')
   assert.ok(!named(draft(unset, { openMenu: { key: 'model' } }), 'Button').some(node => node.props.key === 'model-option-'), 'the placeholder is no choice')
   await press(draft(unset), 'model')
   await press(draft(unset, { openMenu: { key: 'model' } }), 'model-option-pool')
