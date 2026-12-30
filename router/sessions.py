@@ -144,6 +144,8 @@ class Thread:
             for name,key in (('input','inputTokens'),('output','outputTokens'),('cached','cachedInputTokens')):
                 usage[name]=(usage.get(name) or 0)+max(0,new[key]-self.totals[key])
             usage['measured']=True
+            last=(params.get('tokenUsage') or {}).get('last') or {}
+            if type(last.get('inputTokens')) is int:usage['context']={'input':last['inputTokens'],'output':last.get('outputTokens') or 0}
         self.totals=new
 
     def drop(self):

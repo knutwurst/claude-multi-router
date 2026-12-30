@@ -31,7 +31,7 @@ for line in sys.stdin:
         send({{'id':d['id'],'result':{{'turn':{{'id':'x'}}}}}})
         if 'CRASH' in text:sys.exit(1)
         total[t]+=100
-        send({{'method':'thread/tokenUsage/updated','params':{{'threadId':t,'turnId':'x','tokenUsage':{{'total':{{'inputTokens':total[t],'outputTokens':total[t]//10,'cachedInputTokens':total[t]-100}},'last':{{}}}}}}}})
+        send({{'method':'thread/tokenUsage/updated','params':{{'threadId':t,'turnId':'x','tokenUsage':{{'total':{{'inputTokens':total[t],'outputTokens':total[t]//10,'cachedInputTokens':total[t]-100}},'last':{{'inputTokens':40,'outputTokens':4}}}}}}}})
         failed='FAIL' in text and (total[t]>100 or 'ALWAYS' in text)
         plan='SPLIT' in text and 'Worker findings' not in text
         reply={{'text':'ok','tool':'','arguments':'{{}}','delegate':['a','b','c'] if plan else []}}
@@ -88,7 +88,7 @@ class SessionTests(unittest.TestCase):
         self.assertNotIn('tool_use"', text)
         self.assertNotIn('replacement_system', text)
         self.assertEqual(self.events('turn')[1]['effort'], 'high')
-        self.assertEqual(usage, {'input': 100, 'output': 10, 'cached': 100, 'measured': True, 'cache_basis': {'input': 100, 'cached': 100}})
+        self.assertEqual(usage, {'input': 100, 'output': 10, 'cached': 100, 'measured': True, 'cache_basis': {'input': 100, 'cached': 100}, 'context': {'input': 40, 'output': 4}})
 
     def test_changed_tools_and_system_are_sent_as_updates(self):
         self.ask([user('one')], tools=[{'name': 'A'}, {'name': 'B'}])
@@ -140,6 +140,15 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(self.events('start')), 1)
         self.assertEqual(self.events('turn')[1]['text'].count('FOUND'), 3)
         self.assertEqual((usage['input'], usage['workers_completed'], usage['reply_usage']['input']), (200, 3, 100))
+        self.assertEqual(usage['reply_usage']['context'], {'input': 40, 'output': 4})
+
+    def test_reply_reports_the_context_size_and_not_the_sum_of_internal_calls(self):
+        usage = {}
+        self.ask([user('one')], usage=usage)
+        self.assertEqual((usage['input'], usage['output']), (100, 10))
+        self.assertEqual(r.reply_tokens(usage), {'input_tokens': 40, 'output_tokens': 4})
+        self.assertEqual(r.reply_tokens({'input': 7, 'output': 2, 'measured': True}), {'input_tokens': 7, 'output_tokens': 2})
+        self.assertEqual(r.reply_tokens({'input': 0, 'output': 0, 'measured': False}), {'input_tokens': 0, 'output_tokens': 0})
 
     def test_pool_failure_moves_to_another_account(self):
         with patch.object(r, 'pool_ready', return_value=str(self.binary)), patch.object(r, 'pool', return_value={'type': 'text', 'text': 'rotated'}) as pool:

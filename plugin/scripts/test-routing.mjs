@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -13,10 +13,10 @@ const dist = join(temp, 'hooks')
 
 const compiled = spawnSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'),
   '--ignoreConfig', '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'Bundler', '--skipLibCheck',
-  '--noCheck', '--outDir', dist, 'hooks/gateway.ts'], { cwd: root, encoding: 'utf8' })
+  '--noCheck', '--outDir', dist, 'hooks/gateway.ts', 'hooks/execution.ts'], { cwd: root, encoding: 'utf8' })
 if (compiled.error) throw compiled.error
 if (compiled.status !== 0) throw new Error(compiled.stderr || 'TypeScript compilation failed')
-for (const file of ['gateway.js', 'route.js', 'catalog.js', 'cache.js']) {
+for (const file of (await readdir(dist)).filter(name => name.endsWith('.js'))) {
   const target = join(dist, file)
   const source = await readFile(target, 'utf8')
   await writeFile(target, source.replace(/(from\s+['"]\.{1,2}\/[^'"]+)(['"])/g, '$1.js$2'))
@@ -137,4 +137,64 @@ const connection = await adapter.getConnection(engine, base)
   }
   await assert.rejects(adapter.switchLoaded(local, 'missing', true), /installed Ollama model/)
   console.log('Router and Ollama adapter tests passed')
+}
+
+{
+  const stub = join(temp, 'node_modules/claude-code')
+  await mkdir(stub, { recursive: true })
+  await writeFile(join(stub, 'package.json'), '{"type":"module","main":"index.js"}')
+  await writeFile(join(stub, 'index.js'), `const states = new Map()
+export const atom = (key, initial) => ({ key, initial })
+export const read = async (_, one) => states.get(one) ?? one.initial
+export const update = async (_, one, change) => { states.set(one, change(await read(_, one))) }
+`)
+  const { executionCompact, executionFetch, executionStep } = await import(pathToFileURL(join(dist, 'execution.js')).href)
+  const history = [
+    { role: 'user', content: [{ type: 'text', text: 'go' }] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} }] },
+  ]
+  const result = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'done' }] }
+  const summary = { role: 'user', content: [{ type: 'text', text: 'Summarize' }] }
+  const base = { model: 'claude-haiku-4-5', stream: true, system: 'Rules', tools: [{ name: 'Bash', input_schema: { type: 'object' } }] }
+
+  async function during(id, triggers, requestsToSend) {
+    const logs = [], sent = []
+    const $ = { ...engine, ui: { log: text => logs.push(text) },
+      store: { get: async key => key.startsWith('route:') ? { enabled: true, mode: 'full', model: 'codex:pool' } : undefined, set: async () => {} },
+      session: { id: async () => id, model: async () => base.model, messages: async () => history } }
+    const signal = new AbortController().signal
+    const next = Object.assign(async e => { sent.push(JSON.parse(e.init.body)); return { value: { ok: true, status: 200, headers: {} } } },
+      { origin: { plugin: 'engine' }, signal })
+    const answers = []
+    const step = executionStep($, { model: base.model, turnId: 'turn-' + id }, Object.assign(async function* () {
+      const finish = [], running = []
+      for (const trigger of triggers) {
+        await new Promise(started => running.push(executionCompact($, { trigger, messages: [] },
+          () => new Promise(done => { finish.push(() => done({ messages: [] })); started() }))))
+      }
+      for (const request of requestsToSend) {
+        if (request === 'finish-first') { finish.shift()(); await running.shift(); continue }
+        answers.push(await executionFetch($, { url: 'https://api.anthropic.com/v1/messages', init: { headers: {}, body: JSON.stringify({ ...base, ...request }) } }, next))
+      }
+      for (const done of finish) done()
+      await Promise.all(running)
+      return {}
+    }, { signal }))
+    while (!(await step.next()).done);
+    return { answers, sent, logs }
+  }
+
+  const compact = { messages: [...history, result, summary] }
+  const resume = { thread: { type: 'continue' }, messages: [result] }
+  for (const [id, order] of [['a', [compact, resume]], ['b', [resume, compact]]]) {
+    const { answers, sent, logs } = await during(id, ['precompute'], order)
+    assert.deepEqual(answers.map(one => one.deny), [undefined, undefined], 'a step goes on while Claude Code prepares a compaction')
+    assert.deepEqual(sent[order.indexOf(resume)].messages, [...history, result])
+    assert.deepEqual(logs, [])
+  }
+  const blocked = await during('c', ['auto'], [resume])
+  assert.match(blocked.answers[0].deny, /continuation is not supported/)
+  const replaced = await during('d', ['precompute', 'auto'], ['finish-first', compact, { messages: [summary] }])
+  assert.deepEqual(replaced.answers.map(one => one.deny), [undefined, undefined], 'a finished precompute does not end the compaction after it')
+  console.log('Compaction routing tests passed')
 }

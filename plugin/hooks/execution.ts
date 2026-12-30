@@ -43,6 +43,7 @@ type Run = {
   forked?: boolean
   turnId?: string
   modelInfo?: RouterModel | Error
+  precompute?: boolean
 }
 const turns = new Map<string, Run>()
 const agents = new Map<string, Run>()
@@ -280,10 +281,13 @@ export async function* executionStep($: EngineInterface, e: Parameters<Hook<'tur
 
 export async function executionCompact($: EngineInterface, e: Parameters<Hook<'session.compact'>>[1], next: Parameters<Hook<'session.compact'>>[2]) {
   const loop = e.agentId ?? MAIN
-  if (compactions.has(loop)) return next(e)
+  const active = compactions.get(loop)
+  // The real compaction takes over, so the end of a precompute does not remove its entry.
+  if (active && (!active.precompute || e.trigger === 'precompute')) return next(e)
   const owner = e.agentId ? agents.get(e.agentId) : inFlight.get(loop)
   if (e.agentId && !owner) return next(e)
   const run: Run = owner ? { ...owner, request: undefined } : await snapshot($, await $.session.model(), false)
+  run.precompute = e.trigger === 'precompute'
   compactions.set(loop, run)
   const key = historyKey(run.sessionId, loop)
   const previous = history.get(key)
@@ -433,6 +437,10 @@ function messageBody(raw: string, passthrough = false): Body | undefined {
   return body
 }
 
+function continuesThread(body: unknown): boolean {
+  return typeof body === 'string' && messageBody(body)?.thread?.type === 'continue'
+}
+
 export async function executionFetch($: EngineInterface, e: Fetch[1], next: Fetch[2]) {
   if (next.origin.plugin !== 'engine') return next(e)
   const path = /\/v1\/messages(?:\/(.*))?$/.exec(new URL(e.url).pathname)
@@ -442,7 +450,9 @@ export async function executionFetch($: EngineInterface, e: Fetch[1], next: Fetc
   const loop = agent || (headers['x-claude-code-agent-type'] ? forkedLoop() : MAIN)
   const tagged = 'x-claude-code-compaction' in headers
   const summary = tagged && !agent && compactions.size === 1 ? compactions.values().next().value : compactions.get(loop)
-  const compacting = tagged || !!summary
+  // A precompute runs beside the chat. Its own request carries the whole conversation, so a continuation belongs to the current step.
+  const besidePrecompute = !tagged && !!summary?.precompute && inFlight.has(loop) && continuesThread(e.init?.body)
+  const compacting = tagged || !!summary && !besidePrecompute
   let run = compacting ? summary : inFlight.get(loop)
   if (run?.retired || next.signal.aborted) return { deny: 'Request cancelled.' }
   const ambiguous = !agent && (compacting ? compactions.size > 1 : !run && compactions.size > 0)

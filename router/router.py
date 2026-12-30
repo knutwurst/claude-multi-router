@@ -216,6 +216,11 @@ def _merge_usage(target,value):
     if type(value.get('cached')) is int:target['cached']=(target.get('cached') or 0)+value['cached']
     if value.get('measured') is True and type(value.get('input')) is int and type(value.get('output')) is int:
         target['input']=(target.get('input') or 0)+value['input'];target['output']=(target.get('output') or 0)+value['output'];target['measured']=True
+def reply_tokens(meter):
+    # Claude Code reads these counts as the size of the conversation and compacts by them.
+    # One Codex turn can call the model several times, so report the last call instead of the sum.
+    counts=meter.get('context') or (meter if meter.get('measured') else {})
+    return {'input_tokens':counts.get('input') or 0,'output_tokens':counts.get('output') or 0}
 def _usage_input(u, input_keys=('input_tokens','input','prompt_tokens')):
     if not isinstance(u,dict):return None
     i=next((u[k] for k in input_keys if type(u.get(k)) is int),None)
@@ -873,6 +878,7 @@ def session_call(identity,create,mode,d,schema,prompt,usage,model,effort,finish)
         try:
             block=finish(thread,thread.ask(text,schema,effort,observed),observed)
             SESSIONS.keep(thread,block)
+            if isinstance(usage,dict) and observed.get('context'):usage['context']=observed['context']
             return block
         except (TurnFailed,SessionUnavailable,json.JSONDecodeError):
             thread.drop()
@@ -992,6 +998,7 @@ def hybrid(d,usage=None,model_override=None,effort=None):
         try:result=thread.ask(follow_rules+' Return delegate=[].\nWorker findings:\n'+json.dumps(results,ensure_ascii=False),schema,effort,final)
         finally:
             _merge_usage(observed,final)
+            if final.get('context'):observed['context']=final['context']
             if isinstance(usage,dict):usage['reply_usage']=final
         return _decode_block(result,d)
     identity=_codex_identity()
@@ -1240,7 +1247,7 @@ class Handler(BaseHTTPRequestHandler):
             else:block=claude_request(d,meter,limits) if path.startswith('/claude') else pool_request(d,meter) if path.startswith('/pool') else hybrid(d,meter) if path.startswith('/hybrid') else codex(d,meter)
             if meter['measured']:observed=meter
             reply_usage=meter.get('reply_usage',meter)
-            msg=dict(id='msg_'+uuid.uuid4().hex,type='message',role='assistant',model=d['model'],content=[block],stop_reason='tool_use' if block['type']=='tool_use' else 'end_turn',stop_sequence=None,usage=dict(input_tokens=reply_usage['input'] if reply_usage.get('measured') else 0,output_tokens=reply_usage['output'] if reply_usage.get('measured') else 0))
+            msg=dict(id='msg_'+uuid.uuid4().hex,type='message',role='assistant',model=d['model'],content=[block],stop_reason='tool_use' if block['type']=='tool_use' else 'end_turn',stop_sequence=None,usage=reply_tokens(reply_usage))
             if not d.get('stream'):
                 self.reply(200,msg);failure=False;return
             stream=''.join('event: '+e+'\ndata: '+json.dumps(dict(type=e,**body))+'\n\n' for e,body in events(msg))
