@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import urllib.request,urllib.error,urllib.parse
-from sessions import CATALOGS,CODEX_CONFIG,CODEX_INSTRUCTIONS,REPAIR,SESSIONS,BadReply,SessionUnavailable,TurnFailed,Thread,ClaudeThread,parse_object
+from sessions import CATALOGS,CODEX_CONFIG,CODEX_INSTRUCTIONS,REPAIR,SESSIONS,BadReply,RequestTooLarge,SessionUnavailable,TurnFailed,Thread,ClaudeThread,image_files,parse_object
 from cache_guard import CacheGuard,CacheIgnored
 import ollama
 GUARD=CacheGuard()
@@ -910,7 +910,8 @@ def codex_call(d,binary,prompt_override=None,schema_override=None,usage=None,mod
         s=Path(tmp)/'schema.json';dump(s,schema)
         out=Path(tmp)/'result'
         env=_codex_env()
-        args=[binary,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only',*CLIENT_TOOLS_ONLY,*_catalog_args(env)]
+        prompt,images=image_files(prompt,tmp)
+        args=[binary,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only',*CLIENT_TOOLS_ONLY,*_catalog_args(env),*images]
         if model is not None:args.extend(['-m',model])
         if effort is not None:args.extend(['-c','model_reasoning_effort='+effort])
         args.extend(['--output-schema',str(s),'--output-last-message',str(out),'-'])
@@ -1015,7 +1016,8 @@ def hybrid(d,usage=None,model_override=None,effort=None):
         tmp=Path(tmp)
         s=tmp/'schema.json';dump(s,schema);out=tmp/'result'
         env=_codex_env()
-        args=[binary,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only',*CLIENT_TOOLS_ONLY,*_catalog_args(env)]
+        prompt,images=image_files(prompt,tmp)
+        args=[binary,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only',*CLIENT_TOOLS_ONLY,*_catalog_args(env),*images]
         if model is not None:args.extend(['-m',model])
         if effort is not None:args.extend(['-c','model_reasoning_effort='+effort])
         args.extend(['--output-schema',str(s),'--output-last-message',str(out),'-'])
@@ -1058,7 +1060,8 @@ def pool(d,usage=None,model='gpt-6-luna',effort=None):
         tmp=tmp_name
         s=Path(tmp)/'schema.json';dump(s,schema)
         out=Path(tmp)/'result'
-        args=[binary,'exec','--json','-s','read-only','--ephemeral','--skip-git-repo-check',*CLIENT_TOOLS_ONLY,*_catalog_args(_codex_env('default')),'-m',model]
+        prompt,images=image_files(prompt,tmp)
+        args=[binary,'exec','--json','-s','read-only','--ephemeral','--skip-git-repo-check',*CLIENT_TOOLS_ONLY,*_catalog_args(_codex_env('default')),*images,'-m',model]
         if effort is not None:args.extend(['-c','model_reasoning_effort='+effort])
         args.extend(['--output-schema',str(s),'--output-last-message',str(out),'-'])
         env=os.environ.copy()
@@ -1265,6 +1268,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection=True
             elif isinstance(ex,CacheIgnored):
                 self.reply(422,dict(type='error',error=dict(type='invalid_request_error',message=str(ex))))
+            elif isinstance(ex,RequestTooLarge):
+                self.reply(413,dict(type='error',error=dict(type='request_too_large',message=str(ex))))
             elif isinstance(ex,urllib.error.HTTPError):
                 self.reply(ex.code,ex.read())
             else:

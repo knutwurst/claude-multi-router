@@ -34,9 +34,11 @@ for line in sys.stdin:
         send({{'method':'turn/completed','params':{{'threadId':d['params']['threadId'],'turn':{{'id':'x','items':[],'status':'interrupted'}}}}}})
     elif m=='turn/start':
         p=d['params'];t=p['threadId'];text=p['input'][0]['text']
-        log.write(json.dumps({{'turn':t,'text':text,'effort':p.get('effort')}})+'\\n');log.flush()
+        log.write(json.dumps({{'turn':t,'text':text,'effort':p.get('effort'),'images':[x.get('url') for x in p['input'][1:]]}})+'\\n');log.flush()
         send({{'id':d['id'],'result':{{'turn':{{'id':'x'}}}}}})
         if 'CRASH' in text:sys.exit(1)
+        if 'OVERFULL' in text:
+            send({{'method':'turn/completed','params':{{'threadId':t,'turn':{{'id':'x','items':[],'status':'failed','error':{{'message':'Your input exceeds the context window of this model.','codexErrorInfo':'contextWindowExceeded'}}}}}}}});continue
         broken='could not be used' not in text or 'ALWAYS' in text
         if 'LOOP' in text and broken:
             for i in range(6):send({{'method':'thread/tokenUsage/updated','params':{{'threadId':t,'turnId':'x','tokenUsage':{{'total':{{'inputTokens':total[t]+i+1}},'last':{{'inputTokens':40}}}}}}}})
@@ -123,6 +125,35 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.ask([user('one'), user('FAIL')])['text'], 'ok')
         self.assertEqual(len(self.events('start')), 2)
         self.assertIn('one', self.events('turn')[2]['text'])
+
+    def test_images_are_attached_and_never_sent_as_text(self):
+        def picture(data):
+            return {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': data}}
+        quoted = '{"source": {"type": "base64", "media_type": "image/png", "data": "KEEP"}}'
+        first = [{'role': 'user', 'content': [picture('AAAA'), {'type': 'text', 'text': quoted},
+                  {'type': 'tool_result', 'tool_use_id': 't', 'content': [picture('BBBB')]},
+                  {'type': 'document', 'source': {'type': 'base64', 'media_type': 'application/pdf', 'data': 'CCCC'}}]}]
+        self.ask(first)
+        self.ask([*first, {'role': 'assistant', 'content': [{'type': 'text', 'text': 'ok'}]}, {'role': 'user', 'content': [picture('DDDD')]}])
+        turns = self.events('turn')
+        self.assertEqual([x['images'] for x in turns], [['data:image/png;base64,AAAA', 'data:image/png;base64,BBBB'], ['data:image/png;base64,DDDD']])
+        for data in ('AAAA', 'BBBB', 'CCCC', 'DDDD'):
+            self.assertNotIn(data, turns[0]['text'] + turns[1]['text'])
+        self.assertIn('KEEP', turns[0]['text'])
+        self.assertIn('attached image 2', turns[0]['text'])
+
+    def test_single_run_attaches_images_as_files(self):
+        text = json.dumps({'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': 'aGk='}})
+        with tempfile.TemporaryDirectory() as folder:
+            prompt, args = sessions.image_files(text, folder)
+            self.assertNotIn('aGk=', prompt)
+            self.assertEqual(Path(args[0].removeprefix('--image=')).read_bytes(), b'hi')
+
+    def test_too_large_request_is_reported_and_not_retried(self):
+        for text in ('x' * (sessions.MAX_INPUT + 1), 'OVERFULL'):
+            with patch.object(r, 'codex_call') as single, self.assertRaises(sessions.RequestTooLarge):
+                self.ask([user(text)])
+            single.assert_not_called()
 
     def test_failed_first_turn_reports_the_reason(self):
         with patch.object(r, 'codex_call') as fallback, self.assertRaisesRegex(ValueError, 'usage limit'):
