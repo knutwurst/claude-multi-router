@@ -8,7 +8,7 @@ enum About {
     static let license = URL(string: "https://github.com/knutwurst/claude-multi-router/blob/main/LICENSE")!
     static let notice = URL(string: "https://github.com/knutwurst/claude-multi-router/blob/main/NOTICE")!
     static let donation = URL(string: "https://ko-fi.com/knutwurst")!
-    static let donationNote = "It doesn't have to be a big donation. A few cents show me who uses the tool and cares about where it goes next. That keeps me motivated, and I know I'm not coding for the bin ;)"
+    static let donationNote = "Any amount helps, even a small one. Your support shows me that people use this project and motivates me to keep developing it."
 
     static func coffeeButton(_ title: String = "Buy me a coffee") -> NSButton {
         let button = LinkButton(title: title, url: donation)
