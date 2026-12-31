@@ -104,12 +104,12 @@ try {
     { preferences: state, route: route(state), models: list, notice: '', endpoint: '', isConnected: true, ...extra }, actions)
   assert.deepEqual(named(draft(unset), 'Button').map(node => node.props.label), ['Codex with Pool ▾', 'Select a model ▾', 'Default ▾', 'Off', 'Subagents', 'On'])
   const shown = tree => named(tree, 'Button').slice(-3).map(node => flat(node).slice(1).map(one => [one.type, one.children.join(''), one.props.weight, one.props.dimColor]))
-  assert.deepEqual(shown(draftAt(base, 60)), [[['Text', '○ Off', undefined, true]], [['Text', '○ Subagents', undefined, true]], [['Text', '● On', 'bold', false]]],
+  assert.deepEqual(shown(draftAt(base, 71)), [[['Text', '○ Off', undefined, true]], [['Text', '○ Subagents', undefined, true]], [['Text', '● On', 'bold', false]]],
     'wide mode buttons show their labels and current mode')
-  assert.deepEqual(shown(draftAt(base, 59)), [[['Text', '○', undefined, true]], [['Text', '○', undefined, true]], [['Text', '●', 'bold', false]]],
-    'narrow mode buttons hide labels and preserve the active mark')
-  assert.equal(shown(draftAt({ ...base, mode: 'subagent' }, 59))[1][0][1], '●', 'the selected subagent mode remains marked')
-  assert.deepEqual(named(draftAt(base, 59), 'Button').slice(-3).map(node => node.props.label), ['Off', 'Subagents', 'On'],
+  assert.deepEqual(shown(draftAt(base, 60)), [[['Text', '○', undefined, true]], [['Text', '○', undefined, true]], [['Text', '●', 'bold', false]]],
+    'narrow mode buttons hide labels and preserve the active mark before the model title shortens')
+  assert.equal(shown(draftAt({ ...base, mode: 'subagent' }, 60))[1][0][1], '●', 'the selected subagent mode remains marked')
+  assert.deepEqual(named(draftAt(base, 60), 'Button').slice(-3).map(node => node.props.label), ['Off', 'Subagents', 'On'],
     'narrow mode buttons keep their accessible names')
   for (const state of [unset, { ...base, model: 'plain' }]) {
     const slots = controls(draft(state))

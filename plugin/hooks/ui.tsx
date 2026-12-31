@@ -94,7 +94,9 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   const statusLabel = { checking: 'Checking the Router', connected: 'Router connected', down: 'Router not reachable' }[status]
   const statusColor = { checking: 'inactive', connected: 'success', down: 'error' }[status]
 
-  const draftModeLabelsVisible = e.props.bodyColumns - draftColumns.status - draftColumns.service - draftColumns.effort - draftModelMinimum - draftColumns.padding >= draftColumns.modes
+  const modelLabel = models.find(one => one.value === value)?.label ?? value ?? ''
+  const draftModelColumnsWithModeLabels = e.props.bodyColumns - Object.values(draftColumns).reduce((sum, columns) => sum + columns, 0)
+  const draftModeLabelsVisible = !isDraft || shorten(modelLabel, draftModelColumnsWithModeLabels) === modelLabel
   const modeButtons = modes.map(one => {
     const isActive = one.value === position
     // The draft also drops pictures inside buttons, so the text has to show the active mode.
@@ -103,7 +105,6 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   })
   const draftModeColumns = draftModeLabelsVisible ? draftColumns.modes : modes.length
   const draftModelColumns = e.props.bodyColumns - draftColumns.status - draftColumns.service - draftColumns.effort - draftModeColumns - draftColumns.padding
-  const modelLabel = models.find(one => one.value === value)?.label ?? value ?? ''
   const serviceMenu: Menu = { key: 'service', value: service, options: services, onSelect: pickService }
   const modelMenu: Menu = { key: 'model', title: isDraft ? shorten(modelLabel, draftModelColumns) : undefined, value, options: models, searchable: true, onSelect: actions.setModel }
   const effortMenu: Menu = { key: 'reasoning-effort', value: effort, options: efforts, onSelect: actions.setEffort }
