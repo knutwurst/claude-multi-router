@@ -108,6 +108,12 @@ class LimitTests(unittest.TestCase):
         self.assertEqual([(x['label'], x['usedPercent']) for x in limits], [('5-hour limit', 35.0), ('7-day limit', 87.0)])
         self.assertEqual(limits[0]['resetAt'], datetime.datetime(2026, 12, 30, 15, 20, tzinfo=zone).timestamp())
         self.assertEqual(limits[1]['resetAt'], datetime.datetime(2027, 1, 2, 17, 0, tzinfo=zone).timestamp())
+        # Claude Code adds the year once the reset is in another year.
+        text = ('Current session: 30% used · 1h 47m of 5h · resets Jan 1, 2027 at 2:40am (Europe/Berlin)\n'
+                'Current week (all models): 5% used · day 1 of 7 · resets Jan 7, 2027 at 5pm (Europe/Berlin)\n')
+        limits = r._claude_limits(text, datetime.datetime(2026, 12, 31, 23, 30, tzinfo=zone))
+        self.assertEqual([x['resetAt'] for x in limits], [datetime.datetime(2027, 1, 1, 2, 40, tzinfo=zone).timestamp(), datetime.datetime(2027, 1, 7, 17, 0, tzinfo=zone).timestamp()])
+        self.assertFalse(any('resetUnknown' in x for x in limits))
         self.assertTrue(r._claude_limits('Current session: 0% used', now)[0]['resetUnknown'])
         self.assertEqual(r._claude_limits('No data', now), [])
 

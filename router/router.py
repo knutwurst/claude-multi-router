@@ -948,15 +948,15 @@ def _codex_status(account=None):
     identity={'email':info.get('email') or '','plan':info.get('planType') or info.get('type') or '','workspace':info.get('workspaceName') or ''}
     return identity,_codex_limits(found.get(2))
 def _claude_reset(text,now=None):
-    match=re.search(r'resets (?:([A-Z][a-z]{2}) (\d{1,2}) at )?(\d{1,2})(?::(\d{2}))?(am|pm) \(([^)]+)\)',text)
+    match=re.search(r'resets (?:([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))? at )?(\d{1,2})(?::(\d{2}))?(am|pm) \(([^)]+)\)',text)
     if not match:return None
-    month,day,hour,minute,half,zone=match.groups()
+    month,day,year,hour,minute,half,zone=match.groups()
     try:
         now=now or datetime.datetime.now(zoneinfo.ZoneInfo(zone));now=now.astimezone(zoneinfo.ZoneInfo(zone))
         value=now.replace(hour=int(hour)%12+(12 if half=='pm' else 0),minute=int(minute or 0),second=0,microsecond=0)
         if month:
-            value=value.replace(month='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split().index(month)+1,day=int(day))
-            if value<now-datetime.timedelta(days=30):value=value.replace(year=value.year+1)
+            value=value.replace(month='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split().index(month)+1,day=int(day),year=int(year or now.year))
+            if not year and value<now-datetime.timedelta(days=30):value=value.replace(year=value.year+1)
         elif value<now:value+=datetime.timedelta(days=1)
         return value.timestamp()
     except (ValueError,KeyError,zoneinfo.ZoneInfoNotFoundError):return None
