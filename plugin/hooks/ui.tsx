@@ -94,12 +94,15 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   const statusLabel = { checking: 'Checking the Router', connected: 'Router connected', down: 'Router not reachable' }[status]
   const statusColor = { checking: 'inactive', connected: 'success', down: 'error' }[status]
 
+  const draftModeLabelsVisible = e.props.bodyColumns - draftColumns.status - draftColumns.service - draftColumns.effort - draftModelMinimum - draftColumns.padding >= draftColumns.modes
   const modeButtons = modes.map(one => {
     const isActive = one.value === position
     // The draft also drops pictures inside buttons, so the text has to show the active mode.
-    return { ...one, isActive, text: isDraft ? `${isActive ? '●' : '○'} ${one.label}` : one.label }
+    const mark = isActive ? '●' : '○'
+    return { ...one, isActive, text: isDraft ? `${mark}${draftModeLabelsVisible ? ` ${one.label}` : ''}` : one.label }
   })
-  const draftModelColumns = e.props.bodyColumns - Object.values(draftColumns).reduce((sum, columns) => sum + columns, 0)
+  const draftModeColumns = draftModeLabelsVisible ? draftColumns.modes : modes.length
+  const draftModelColumns = e.props.bodyColumns - draftColumns.status - draftColumns.service - draftColumns.effort - draftModeColumns - draftColumns.padding
   const modelLabel = models.find(one => one.value === value)?.label ?? value ?? ''
   const serviceMenu: Menu = { key: 'service', value: service, options: services, onSelect: pickService }
   const modelMenu: Menu = { key: 'model', title: isDraft ? shorten(modelLabel, draftModelColumns) : undefined, value, options: models, searchable: true, onSelect: actions.setModel }
@@ -130,7 +133,7 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
         {field(effortMenu, isDraft ? draftColumns.effort : effortColumns)}
         <Box key="mode" flexDirection="row" flexShrink={0} columnGap={isDesktop ? 0 : 1}>
           {modeButtons.map(({ isActive, text, ...one }, index) => (
-            <Button key={`mode-${one.value}`} plain label={text} onPress={() => actions.setMode(one.value as Mode | 'never')}>
+            <Button key={`mode-${one.value}`} plain label={one.label} onPress={() => actions.setMode(one.value as Mode | 'never')}>
               {isDesktop && Svg && !isDraft
                 ? <Svg source={sliderSegment(one.label, index, isActive)} alt={one.label} width={78} height={28} />
                 : <Text size={isDraft ? 'footnote' : undefined} weight={isActive ? 'bold' : undefined} color={isDraft && isActive ? 'success' : undefined} dimColor={!isActive}>{text}</Text>}
