@@ -3,7 +3,11 @@ import Cocoa
 final class RouterApp: NSObject, NSApplicationDelegate {
     private let app = NSApplication.shared
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    /// The detached window. The dashboard view moves between it and the popup.
     private var window: NSWindow!
+    private let dashboardView = NSView()
+    private lazy var popup = DashboardPopup(anchor: statusItem.button)
+    private let detachButton = NSButton(title: "", target: nil, action: nil)
     private let dashboardStatus = NSTextField(labelWithString: "")
     private let usageView = UsageOverview()
     private let refreshButton = NSButton(title: "Refresh", target: nil, action: nil)
@@ -56,13 +60,16 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         launchOllama()
         if startsPoolApp { launchPoolApp() }
         loadDesktopDirectories()
-        if !backgroundMode { showWindow(nil) }
+        // The menu bar places the icon shortly after launch.
+        if !backgroundMode { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.showDashboard(nil) } }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        showWindow(nil)
-        return true
+        showDashboard(nil)
+        return false
     }
+
+    func applicationDidResignActive(_ notification: Notification) { popup.dismissIfUnfocused() }
 
     func applicationWillTerminate(_ notification: Notification) {
         applicationTerminating = true
@@ -189,7 +196,15 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         gear.toolTip = "Settings (Command-comma)"
         gear.setAccessibilityLabel("Settings")
         gear.widthAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
-        let header = NSStackView(views: [identity, NSView(), modeControl, gear])
+        detachButton.image = NSImage(systemSymbolName: "macwindow.on.rectangle", accessibilityDescription: "Open in a separate window")?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+        detachButton.bezelStyle = .rounded
+        detachButton.contentTintColor = .labelColor
+        detachButton.toolTip = "Open in a separate window"
+        detachButton.setAccessibilityLabel("Open in a separate window")
+        detachButton.target = self
+        detachButton.action = #selector(showWindow(_:))
+        detachButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
+        let header = NSStackView(views: [identity, NSView(), modeControl, detachButton, gear])
         header.alignment = .centerY
         header.setCustomSpacing(12, after: modeControl)
 
@@ -226,7 +241,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         root.spacing = 16
         root.edgeInsets = NSEdgeInsets(top: 16, left: Design.margin, bottom: 18, right: Design.margin)
         root.translatesAutoresizingMaskIntoConstraints = false
-        let content = NSView()
+        let content = dashboardView
         content.addSubview(root)
         content.addSubview(status)
         window.contentView = content
@@ -272,17 +287,41 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         app.mainMenu = main
     }
 
+    private var dashboardIsVisible: Bool { window.isVisible || popup.isVisible }
+
+    /// Opens the popup. A visible window stays in use, and so does the window for people who keep a Dock icon.
+    @objc private func showDashboard(_ sender: Any?) {
+        guard !window.isVisible, !UserDefaults.standard.bool(forKey: showDockKey), popup.canOpen else { showWindow(sender); return }
+        detachButton.isHidden = false
+        closeButton.isHidden = true
+        popup.open(dashboardView)
+        refreshDashboardData()
+    }
+
     @objc private func showWindow(_ sender: Any?) {
-        refreshActiveService()
+        guard popup.attachedSheet == nil else { return }
+        popup.dismiss()
+        detachButton.isHidden = true
+        closeButton.isHidden = false
+        if window.contentView !== dashboardView {
+            dashboardView.removeFromSuperview()
+            window.contentView = dashboardView
+            window.setContentSize(dashboardView.fittingSize)
+        }
         app.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        refreshDashboardData()
+    }
+
+    private func refreshDashboardData() {
+        refreshActiveService()
         loadStats()
         refreshLimits()
         startStatsTimer()
     }
 
     @objc private func closeWindow(_ sender: Any?) {
-        // The menu command closes the window in front; the footer button and status icon close the dashboard.
+        // The menu command closes the window in front; the footer button and status icon close the detached window.
         if sender is NSMenuItem, let key = app.keyWindow { key.performClose(nil) } else { window.performClose(nil) }
     }
 
@@ -299,7 +338,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private func confirmQuit(active: Int, models: [String]) {
         var lines = [active > 0 ? (active == 1 ? "1 request is running. Quitting cuts off its answer." : "\(active) requests are running. Quitting cuts off their answers.") : "Chats that use the Router stop working until you open the app again."]
         if !models.isEmpty { lines.append("Ollama stops too and unloads \(models.joined(separator: " and ")). If it is writing an answer, that answer is cut off.") }
-        lines.append("To hide the window and keep the Router running, choose Cancel and then Close.")
+        lines.append("The Router keeps running in the menu bar when you close its window. Choose Cancel to keep it running.")
         Design.confirm(active > 0 ? "A model is still working. Quit anyway?" : "Quit Claude Multi Router?", detail: lines.joined(separator: "\n\n"), action: "Quit Router", destructive: true, in: dialogWindow) { [weak self] accepted in
             self?.quitRequested = false
             if accepted { self?.app.terminate(nil) }
@@ -309,14 +348,17 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     @objc private func statusIconClicked(_ sender: Any?) {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
-            menu.addItem(withTitle: "Open Claude Multi Router", action: #selector(showWindow(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Open Claude Multi Router", action: #selector(showDashboard(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Open in a separate window", action: #selector(showWindow(_:)), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Settings", action: #selector(settingsAction(_:)), keyEquivalent: ",").target = self
             menu.addItem(.separator())
             menu.addItem(withTitle: "Quit Router", action: #selector(quit(_:)), keyEquivalent: "q").target = self
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         } else if window.isVisible, window.attachedSheet == nil, window.occlusionState.contains(.visible) {
             closeWindow(sender)
-        } else { showWindow(sender) }
+        } else if popup.isVisible {
+            popup.dismiss()
+        } else { showDashboard(sender) }
     }
 
     private func loadStats() {
@@ -378,7 +420,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private func startStatsTimer() {
         guard statsTimer == nil else { return }
         statsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            guard let self, self.window.isVisible, !self.actionInProgress else { return }
+            guard let self, self.dashboardIsVisible, !self.actionInProgress else { return }
             self.loadStats()
             self.refreshLimits()
             self.refreshGatewayStatus()
@@ -452,7 +494,10 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     }
 
     /// Dialogs opened from Settings stay on that window instead of jumping back to the dashboard.
-    private var dialogWindow: NSWindow { providerSettings.activeWindow ?? window }
+    private var dialogWindow: NSWindow {
+        let dashboard: NSWindow = popup.isVisible ? popup : window
+        return dashboard.isKeyWindow ? dashboard : providerSettings.activeWindow ?? dashboard
+    }
 
     private func confirm(_ title: String, action label: String, destructive: Bool = false, detail: String, then action: @escaping () -> Void) {
         Design.confirm(title, detail: detail, action: label, destructive: destructive, in: dialogWindow) { if $0 { action() } }
@@ -533,7 +578,8 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             switch result {
             case .success(let raw):
                 self.setStatus("", detail: "")
-                if !self.modelSettings.show(raw, in: self.window, save: { [weak self] in self?.saveModels($0) }) {
+                guard self.dashboardIsVisible else { return }
+                if !self.modelSettings.show(raw, in: self.popup.isVisible ? self.popup : self.window, save: { [weak self] in self?.saveModels($0) }) {
                     self.setStatus("Could not load models", detail: "The router returned an invalid list.", failed: true)
                 }
             case .failure(let error):

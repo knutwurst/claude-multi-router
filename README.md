@@ -20,7 +20,7 @@ The switch in the app changes the Claude Desktop profile. In Plugin mode, Claude
 
 Use Plugin mode with the plugin for daily work. Use Third-party mode if you want Claude Desktop itself to run on other models. Restart Claude Desktop after you change the mode.
 
-Use the switch at the top of the app window to change the mode. **Close** hides the window and leaves the Router running in the menu bar. A click on the menu bar icon opens the window or closes it again. **Quit Router** stops it. The app asks first and tells you if requests are still running.
+Use the switch at the top of the app window to change the mode. A click on the menu bar icon opens the Router as a popup. It closes when you click somewhere else or press Escape, and the Router keeps running. The window button next to the gear opens it as a separate window that stays open until you choose **Close**. With the Dock icon turned on, the Router always opens as a window. **Quit Router** stops it. The app asks first and tells you if requests are still running.
 
 I tested both plugin cases with the Claude Code CLI and local test servers. I have not tested the plugin inside a running Claude Desktop in Third-party mode.
 
