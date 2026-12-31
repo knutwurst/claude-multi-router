@@ -110,7 +110,8 @@ final class OllamaSettings: NSObject {
         for model in models {
             guard let name = model["name"] as? String else { continue }
             let active = model["loaded"] as? Bool == true
-            let size = String(format: "%.1f GB", (model["size"] as? Double ?? 0) / 1e9)
+            // Memory counts in binary units like the Ollama card, disk space in decimal units like Finder.
+            let size = String(format: "%.1f GB", (model["size"] as? Double ?? 0) / (active ? 1_073_741_824 : 1e9))
             var status = active ? "Loaded, \(size) of memory" : "Not loaded, \(size) on disk"
             if active {
                 if let until = model["until"] as? Double {

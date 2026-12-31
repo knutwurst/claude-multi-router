@@ -3,7 +3,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/popup-dark.png">
-    <img src="docs/images/popup-light.png" alt="The Router popup with usage and limits for Claude, Codex, DeepSeek and Ollama" width="760">
+    <img src="docs/images/popup-light.png" alt="The Router popup with usage and limits for Claude, Codex, DeepSeek, Kimi and Ollama" width="760">
   </picture>
 </p>
 
@@ -72,6 +72,9 @@ The accounts and numbers in the pictures below are made up.
   <tr>
     <td align="center" width="50%"><img src="docs/images/local-models-dark.png" width="420" alt="Ollama models with Load and Unload buttons"><br><sub>Local models</sub></td>
     <td align="center" width="50%"><img src="docs/images/settings-pool-dark.png" width="420" alt="Codex Pool settings"><br><sub>Codex Pool settings</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="docs/images/settings-kimi-dark.png" width="420" alt="Kimi settings with the API address and the key"><br><sub>API key for Kimi</sub></td>
   </tr>
 </table>
 
