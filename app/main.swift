@@ -219,6 +219,8 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         usageView.onAccountAction = { [weak self] in self?.changeAccount($0) }
         usageView.onKeyAction = { [weak self] in self?.keyAction($0, label: $1) }
         usageView.onCardsChange = { [weak self] in self?.saveCards($0) }
+        usageView.onOllamaStart = { [weak self] in self?.startOllama() }
+        usageView.onPluginInstall = { [weak self] in self?.installPluginAction(nil) }
         usageView.onResize = { [weak self] in self?.fitDashboard() }
 
         for (button, action) in [(cardsButton, #selector(cardsAction(_:))), (modelsButton, #selector(modelsAction(_:))), (refreshButton, #selector(refreshDashboard(_:))), (resetButton, #selector(resetUsage(_:))), (quitButton, #selector(quit(_:))), (closeButton, #selector(closeWindow(_:)))] {
@@ -391,6 +393,24 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func cardsAction(_ sender: NSButton) { usageView.showCardsMenu(sender) }
+
+    private func startOllama() {
+        usageView.showOllamaStart(starting: true)
+        runReadOnlyCommand("ollama", arguments: ["start"]) { [weak self] result in
+            guard let self else { return }
+            if case .failure(let error) = result {
+                self.usageView.showOllamaStart(starting: false, error: self.conciseError(error.localizedDescription, fallback: "Ollama did not start."))
+                return
+            }
+            // A snapshot that is already loading can still say that Ollama is stopped.
+            self.cardsVersion += 1
+            self.runReadOnlyCommand("stats") { [weak self] result in
+                guard let self else { return }
+                if case .success(let raw) = result { self.cardsVersion += 1; self.usageView.render(raw) }
+                self.usageView.showOllamaStart(starting: false)
+            }
+        }
+    }
 
     private func saveCards(_ settings: Data) {
         cardsVersion += 1
@@ -571,6 +591,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     self.actionInProgress = false
                     self.refreshActiveService()
+                    self.loadStats()
                     if process.terminationStatus == 0 { self.setStatus("Done", detail: success) }
                     else { self.setStatus("Action failed", detail: self.conciseError(String(decoding: output, as: UTF8.self), fallback: "Exit code \(process.terminationStatus)"), failed: true) }
                 }
@@ -659,6 +680,16 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         }
     }
 
+    private var pluginDetail: String {
+        switch usageView.pluginState {
+        case "current": return "Version \(usageView.pluginVersion ?? "?") is installed and matches the app. It adds the /router command to Claude Code."
+        case "outdated": return "Version \(usageView.pluginVersion ?? "?") is installed, but app \(About.version) needs its own version. Install the plugin again."
+        case "disabled": return "Installed, but turned off in Claude Code."
+        case "missing": return "Not installed. It adds the /router command to Claude Code."
+        default: return "Add the /router command to Claude Code or update it."
+        }
+    }
+
     @objc private func installPluginAction(_ sender: Any?) {
         confirm("Install the Claude Code plugin?", action: "Install plugin", detail: "This adds the /router command to your Claude Code profile or updates it. Restart open sessions or run /reload-plugins afterwards.") { [weak self] in
             self?.run("install-plugin", success: "Plugin installed. Run /reload-plugins in open sessions.")
@@ -701,7 +732,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
                 guard let self else { return false }
                 return UserDefaults.standard.bool(forKey: self.showDockKey)
             }) { [weak self] in self?.toggleDockIcon(nil) },
-            .init(title: "Claude Code plugin", detail: "Add the /router command to Claude Code or update it.", button: "Install plugin") { [weak self] in self?.installPluginAction(nil) },
+            .init(title: "Claude Code plugin", detail: pluginDetail, button: usageView.pluginState == "outdated" ? "Update plugin" : "Install plugin") { [weak self] in self?.installPluginAction(nil) },
             .init(title: "Original configuration", detail: "Bring back the Claude files saved before the first mode change.", button: "Restore") { [weak self] in self?.restoreAction(nil) },
         ], providers: [
             "Codex Pool": [.init(title: "Start CodexPool with the Router", detail: "Open the CodexPool menu bar app when the Router starts.", checked: { [weak self] in self?.startsPoolApp ?? false }) { [weak self] in self?.togglePoolApp() }],

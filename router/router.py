@@ -245,7 +245,10 @@ def record_ollama(data):
 def stats_data():
     c=config();data=usage_data();state=ollama.status(ollama.keep_minutes(c.get('ollama_keep')))
     if state['running'] and any(x['id']=='ollama' and x['visible'] for x in data['cards']):state['machine']=ollama.machine()
-    return {**data,'ollama':{**state,'enabled':'ollama' not in visibility(c)['hidden_providers']}}
+    plugin=plugin_state()
+    # Third-party mode works without the plugin, so a missing one needs no hint there.
+    hint=plugin['state']=='outdated' or plugin['state']=='missing' and active_service()!='All models'
+    return {**data,'plugin':{**plugin,'hint':hint},'ollama':{**state,'enabled':'ollama' not in visibility(c)['hidden_providers']}}
 CARDS=(('claude','Claude','subscription'),('codex','Codex','subscription'),('pool','Codex with Pool','pool'),*((provider,spec.label,'api') for provider,spec in API_PROVIDERS.items()),('ollama','Ollama','local'))
 CARD_IDS=tuple(x[0] for x in CARDS)
 def _card_settings(c):
@@ -824,15 +827,46 @@ def claude(d,usage=None,limits_out=None,model='sonnet',effort=None):
         if not isinstance(result,dict):raise ValueError('Claude Code returned no valid structured result.')
         out=Path(tmp)/'result';dump(out,result)
         return _decode_model_result(out,d)
-def install_plugin():
+PLUGIN_ID='router@multi-router'
+PLUGIN_FILES=('.claude-plugin','hooks','types','assets','README.md','LICENSE')
+def _plugin_source():
     source=Path(__file__).resolve().parent/'plugin'
-    if not source.is_dir():source=Path(__file__).resolve().parent.parent/'plugin'
+    return source if source.is_dir() else Path(__file__).resolve().parent.parent/'plugin'
+def _same_plugin(source,target):
+    for name in PLUGIN_FILES:
+        item=source/name
+        for path in item.rglob('*') if item.is_dir() else (item,):
+            if path.is_file() and path.name!='.DS_Store' and path.read_bytes()!=(target/path.relative_to(source)).read_bytes():return False
+    return True
+def plugin_state():
+    # Claude Code reads the plugin from the marketplace folder. The version in installed_plugins.json can stay old,
+    # so the files decide.
+    def load(path):
+        try:data=json.loads(path.read_text())
+        except (OSError,ValueError):return {}
+        return data if isinstance(data,dict) else {}
+    def part(data,key):
+        value=data.get(key)
+        return value if isinstance(value,dict) else {}
+    root=Path(_claude_env('default').get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude').expanduser()
+    if not root.is_dir():return {'state':'unavailable','version':None}
+    if not part(load(root/'plugins/installed_plugins.json'),'plugins').get(PLUGIN_ID):return {'state':'missing','version':None}
+    folder=part(part(load(root/'plugins/known_marketplaces.json'),'multi-router'),'source').get('path')
+    if not isinstance(folder,str):return {'state':'missing','version':None}
+    version=load(Path(folder)/'.claude-plugin/plugin.json').get('version')
+    if part(load(root/'settings.json'),'enabledPlugins').get(PLUGIN_ID) is False:state='disabled'
+    else:
+        try:state='current' if _same_plugin(_plugin_source(),Path(folder)) else 'outdated'
+        except OSError:state='outdated'
+    return {'state':state,'version':version if isinstance(version,str) else None}
+def install_plugin():
+    source=_plugin_source()
     if not (source/'.claude-plugin/plugin.json').is_file():raise ValueError('The plugin files are missing from the app bundle.')
     sync_plugin_config()
     binary=claude_binary();env=_claude_env('default');target=safe(STATE/'plugin')
     staged=Path(tempfile.mkdtemp(dir=STATE)).resolve()
     try:
-        for name in ('.claude-plugin','hooks','types','assets','README.md','LICENSE'):
+        for name in PLUGIN_FILES:
             item=source/name
             if item.is_dir():shutil.copytree(item,staged/name)
             else:shutil.copy2(item,staged/name)
@@ -840,7 +874,7 @@ def install_plugin():
         staged.rename(target)
     finally:shutil.rmtree(staged,ignore_errors=True)
     def run(*args):return subprocess.run([binary,'plugin',*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=120,env=env,cwd=STATE)
-    for args in (('marketplace','add',str(target)),('install','router@multi-router','--scope','user')):
+    for args in (('marketplace','add',str(target)),('install',PLUGIN_ID,'--scope','user')):
         result=run(*args)
         if result.returncode:raise ValueError('Plugin installation failed: '+result.stdout.decode(errors='replace').strip()[-400:])
     return 'Plugin installed. Run /reload-plugins in open Claude Code sessions.'

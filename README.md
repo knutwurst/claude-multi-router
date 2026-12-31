@@ -125,6 +125,10 @@ Click **Select models** in the app. Clear the checkbox of a service or a single 
 
 Keep at least one Third-party model enabled. **Ollama** controls the local Ollama models that the plugin adds. In Third-party mode, restart Claude Desktop to load the new list.
 
+## Keep the plugin up to date
+
+The app and the plugin carry the same version number. The Router compares the plugin in Claude Code with the one in the app. If they differ or the plugin is missing, a hint with a button appears above the cards. Click it to install the plugin again, then run `/reload-plugins` in open sessions. In Third-party mode, the hint for a missing plugin stays hidden, because that mode works without it.
+
 ## Arrange the cards
 
 The app shows a card for each service you can use: Claude and Codex after sign-in, DeepSeek and Kimi with an API key, Ollama and Codex with Pool once you install them. Click **Cards** to show or hide a card yourself. A card you turn on stays visible without a login or key. **Show available services only** returns to the automatic choice.
@@ -135,7 +139,7 @@ Drag a card to move it, or right-click it and choose **Move back**, **Move forwa
 
 In Settings, open **Ollama** and choose **Manage models** to load a model before you need it, or to unload it and free its memory. **Keep loaded** sets how long a model stays in memory after an answer: 30 minutes by default, any time up to 7 days, or until you unload it. A new time also applies to models that are loaded now. Loading a model does not read a chat in advance, so the first message of a chat still takes its full time.
 
-The Router can run Ollama in the background, so you don't have to open the Ollama app. The app must stay installed, because it contains the `ollama` program. Click **Start** in the same window, or check **Start and stop Ollama with the Router**. The Router uses the model folder and context length from your Ollama settings and accepts connections from this Mac only. If the model folder is on a drive that is not connected, the Router tries again every 30 seconds for about 10 minutes. It never stops an Ollama that you started yourself.
+The Router can run Ollama in the background, so you don't have to open the Ollama app. The app must stay installed, because it contains the `ollama` program. If Ollama is not running, its card shows **Not reachable** and a **Start Ollama** button. You can also click **Start** under **Manage models**, or check **Start and stop Ollama with the Router**. The Router uses the model folder and context length from your Ollama settings and accepts connections from this Mac only. If the model folder is on a drive that is not connected, the Router tries again every 30 seconds for about 10 minutes. It never stops an Ollama that you started yourself.
 
 ## Local settings
 
@@ -235,7 +239,7 @@ The router tests use a temporary home folder and do not touch your Claude profil
 
 ### Releases
 
-Set the version in `VERSION`, write `docs/releases/<version>.md` and push the tag `v<version>`. GitHub Actions tests and builds the app for Apple silicon and Intel and publishes the release.
+Set the same version in `VERSION`, `plugin/package.json`, `plugin/package-lock.json` and `plugin/.claude-plugin/plugin.json`, write `docs/releases/<version>.md` and push the tag `v<version>`. GitHub Actions tests and builds the app for Apple silicon and Intel and publishes the release.
 
 ## Uninstall
 

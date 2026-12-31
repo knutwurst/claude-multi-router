@@ -36,6 +36,13 @@ final class UsageOverview: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: Design.width, height: contentHeight))
         sinceLabel.frame = NSRect(x: -2, y: 0, width: 230, height: 16)
         addSubview(sinceLabel)
+        pluginLabel.alignment = .right
+        pluginButton.target = self
+        pluginButton.action = #selector(installPlugin(_:))
+        pluginButton.controlSize = .small
+        pluginButton.font = .systemFont(ofSize: 11)
+        pluginButton.bezelStyle = .rounded
+        for view in [pluginLabel, pluginButton] as [NSView] { view.isHidden = true; addSubview(view) }
         scroller.drawsBackground = false
         scroller.hasVerticalScroller = true
         scroller.scrollerStyle = .overlay
@@ -53,6 +60,14 @@ final class UsageOverview: NSView {
     var onAccountAction: ((AccountAction) -> Void)?
     var onKeyAction: ((String, String) -> Void)?
     var onCardsChange: ((Data) -> Void)?
+    var onOllamaStart: (() -> Void)?
+    var onPluginInstall: (() -> Void)?
+    private(set) var pluginState = ""
+    private(set) var pluginVersion: String?
+    private let pluginLabel = Design.label("", size: 12, weight: .medium, color: Design.warning)
+    private let pluginButton = NSButton(title: "", target: nil, action: nil)
+    private var ollamaStarting = false
+    private var ollamaError: String?
     var onResize: (() -> Void)?
     private let poolServices = ["Codex with Pool", "Pool only"]
     private var accounts: [String: Any] = [:]
@@ -82,6 +97,7 @@ final class UsageOverview: NSView {
         poolInstalled = object["pool_installed"] as? Bool != false
         let since = object["since"] as? String ?? ""
         sinceLabel.stringValue = since.isEmpty ? "" : "Usage since \(sinceText(since))"
+        showPlugin(object["plugin"] as? [String: Any] ?? [:])
         cards = (object["cards"] as? [[String: Any]] ?? []).compactMap(CardInfo.init)
         if let state = object["ollama"] as? [String: Any] { ollama = state }
         let rows = normalize(object["services"] as? [[String: Any]] ?? [])
@@ -99,6 +115,30 @@ final class UsageOverview: NSView {
         let addsTile = visible.isEmpty || (visible.count % 2 == 1 && visible.count < cards.count)
         if addsTile { grid.addSubview(AddCardTile(frame: slot(visible.count), target: self, action: #selector(showCardsMenu(_:)))) }
         resize(rows: (visible.count + (addsTile ? 1 : 0) + 1) / 2)
+    }
+
+    private func showPlugin(_ plugin: [String: Any]) {
+        pluginState = plugin["state"] as? String ?? ""
+        pluginVersion = plugin["version"] as? String
+        let hidden = plugin["hint"] as? Bool != true
+        pluginLabel.isHidden = hidden
+        pluginButton.isHidden = hidden
+        guard !hidden else { return }
+        let outdated = pluginState == "outdated"
+        pluginLabel.stringValue = outdated ? "Plugin \(pluginVersion ?? "?") does not match app \(About.version)" : "The Claude Code plugin is not installed"
+        pluginButton.title = outdated ? "Update plugin" : "Install plugin"
+        pluginButton.sizeToFit()
+        pluginButton.setFrameOrigin(NSPoint(x: Design.width - pluginButton.frame.width + 4, y: -4))
+        pluginLabel.frame = NSRect(x: 240, y: 0, width: pluginButton.frame.minX - 246, height: 16)
+    }
+
+    @objc private func installPlugin(_ sender: Any?) { onPluginInstall?() }
+
+    /// Keeps the progress or the error on the card, because the next snapshot does not contain them.
+    func showOllamaStart(starting: Bool, error: String? = nil) {
+        ollamaStarting = starting
+        ollamaError = error
+        redraw()
     }
 
     private func slot(_ index: Int) -> NSRect {
@@ -296,7 +336,7 @@ final class UsageOverview: NSView {
             if info.ready { limitLines(row, in: content) }
             else { line("Account", "Not signed in", color: .secondaryLabelColor, y: 104, in: content) }
         case "pool": poolLines(in: content)
-        case "local": ollamaLines(in: content)
+        case "local": ollamaLines(info, in: content)
         default:
             if !info.ready { keyButton(info, in: content) }
             line("Balance", info.ready ? clean(row["quota"] as? String) ?? "No data yet" : "No API key saved", color: info.ready ? .labelColor : .secondaryLabelColor, y: 104, in: content)
@@ -360,9 +400,25 @@ final class UsageOverview: NSView {
         content.addSubview(note)
     }
 
-    private func ollamaLines(in content: NSView) {
+    private func ollamaLines(_ info: CardInfo, in content: NSView) {
         let running = ollama["running"] as? Bool == true
-        let state = Design.label(ollama["enabled"] as? Bool == false ? "Turned off in Select models" : running ? "Running on this Mac" : "Stopped", size: 11, color: .secondaryLabelColor)
+        let enabled = ollama["enabled"] as? Bool != false
+        if !running, enabled {
+            line("Status", !info.ready ? "Not installed" : ollamaStarting ? "Starting" : "Not reachable", color: info.ready && !ollamaStarting ? Design.warning : .secondaryLabelColor, y: 104, in: content)
+            guard info.ready else { return }
+            startButton(in: content)
+            if let ollamaError, !ollamaStarting {
+                let note = Design.label(ollamaError, size: 11, color: Design.critical)
+                note.maximumNumberOfLines = 2
+                note.lineBreakMode = .byWordWrapping
+                note.cell?.truncatesLastVisibleLine = true
+                note.toolTip = ollamaError
+                note.frame = NSRect(x: -2, y: 122, width: content.bounds.width + 4, height: 30)
+                content.addSubview(note)
+            }
+            return
+        }
+        let state = Design.label(!enabled ? "Turned off in Select models" : "Running on this Mac", size: 11, color: .secondaryLabelColor)
         state.alignment = .right
         state.frame = NSRect(x: 110, y: 6, width: content.bounds.width - 108, height: 15)
         content.addSubview(state)
@@ -385,16 +441,28 @@ final class UsageOverview: NSView {
     }
 
     private func keyButton(_ info: CardInfo, in content: NSView) {
-        let button = NSButton(title: "Add API key", target: self, action: #selector(addKey(_:)))
+        let button = headerButton("Add API key", action: #selector(addKey(_:)), in: content)
         button.identifier = .init(info.id)
+        button.setAccessibilityLabel("Add \(info.service) API key")
+    }
+
+    private func startButton(in content: NSView) {
+        headerButton("Start Ollama", action: #selector(startOllama(_:)), in: content).isEnabled = !ollamaStarting
+    }
+
+    @discardableResult
+    private func headerButton(_ title: String, action: Selector, in content: NSView) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
         button.controlSize = .small
         button.font = .systemFont(ofSize: 11)
         button.bezelStyle = .rounded
-        button.setAccessibilityLabel("Add \(info.service) API key")
         button.sizeToFit()
         button.setFrameOrigin(NSPoint(x: content.bounds.width - button.frame.width + 4, y: 2))
         content.addSubview(button)
+        return button
     }
+
+    @objc private func startOllama(_ sender: NSButton) { onOllamaStart?() }
 
     @objc private func addKey(_ sender: NSButton) {
         guard let info = cards.first(where: { $0.id == sender.identifier?.rawValue }) else { return }
