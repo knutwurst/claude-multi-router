@@ -1,11 +1,100 @@
-# Claude Multi Router
+<h1 align="center">Claude Multi Router</h1>
 
-Use DeepSeek, Codex and Claude Code models in Claude Desktop and Claude Code on your Mac. This repository contains two parts that share one local gateway:
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/popup-dark.png">
+    <img src="docs/images/popup-light.png" alt="The Router popup with usage and limits for Claude, Codex, DeepSeek and Ollama" width="760">
+  </picture>
+</p>
 
-| Part | Folder | What it does |
-|---|---|---|
-| Menu bar app and gateway | `app/`, `router/` | Runs the gateway on `127.0.0.1:17843`, stores your settings, shows usage and controls the model list |
-| Claude Code plugin | `plugin/` | Adds `/router` to Claude Code, so you can choose a model for each chat |
+<p align="center">
+  Use Codex, DeepSeek, Ollama and Claude models in Claude Code and Claude Desktop, controlled from the menu bar of your Mac.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/github/v/release/knutwurst/claude-multi-router?style=for-the-badge&label=release&color=22c55e" alt="Latest release">
+  <img src="https://img.shields.io/github/downloads/knutwurst/claude-multi-router/total?style=for-the-badge&color=22c55e" alt="Downloads">
+  <img src="https://img.shields.io/badge/macOS-13%2B-22c55e?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 13 or newer">
+  <img src="https://img.shields.io/badge/Mac-Apple%20silicon%20%7C%20Intel-3a3a3a?style=for-the-badge" alt="Apple silicon and Intel">
+</p>
+
+<p align="center">
+  <a href="https://github.com/knutwurst/claude-multi-router/releases/latest">
+    <img src="https://img.shields.io/badge/Download-latest%20release-22c55e?style=for-the-badge&logo=github&logoColor=white" alt="Download the latest release" height="42">
+  </a>
+</p>
+
+<p align="center">
+  If you like what I do, you can buy me a coffee*: <br>
+  <a href="https://ko-fi.com/knutwurst"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-on%20Ko--fi-00BFA5?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Support me on Ko-fi" width="380"></a><br>
+  <sub>*It doesn't have to be a generous donation. A few cents are enough to show me who is interested in further development. So the motivation stays and I just know that I am not programming for the bin ;)</sub>
+</p>
+
+---
+
+## What it does
+
+The Router runs a small gateway on your Mac. Claude Code sends its requests there, and the gateway passes them to the service you picked. You keep your usual Claude Code tools and permissions, and choose a model for each chat with `/router`.
+
+- Codex and Claude Code run through your own logins. DeepSeek uses your API key, Ollama runs on your Mac.
+- The menu bar popup shows tokens, errors, cache share and the 5-hour and 7-day limits.
+- You can add several Claude and Codex accounts and switch between them on the card.
+- If a service charges a long chat again instead of using its cache, the card turns red. After two misses in a row the Router stops the next request.
+- It starts Ollama in the background, loads models and frees their memory.
+- You choose which models show up in the list.
+- Claude Desktop can use the same models in Third-party mode.
+
+## Screenshots
+
+The plugin adds this bar above the prompt in Claude Desktop's Code tab. You pick the service, the model and the reasoning effort, and choose who uses it: nobody, only subagents or the whole chat.
+
+<p align="center">
+  <img src="docs/images/plugin-bar-desktop.png" alt="The Router bar in Claude Desktop with service, model, effort and the switch Off, Subagents, On" width="778">
+</p>
+
+The accounts and numbers in the pictures below are made up.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/plugin-menu-terminal.png" width="420" alt="The Router model list in Claude Code in the terminal"><br><sub>The model list in the terminal</sub></td>
+    <td align="center" width="50%"><img src="docs/images/third-party-models.png" width="420" alt="Illustration of the model names in Third-party mode"><br><sub>Model names in Third-party mode (illustration, not a screenshot of Claude Desktop)</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/window-dark.png" width="420" alt="The Router as a separate window"><br><sub>Detached as a window</sub></td>
+    <td align="center" width="50%"><img src="docs/images/select-models-dark.png" width="420" alt="List of services and models with checkboxes"><br><sub>Choosing the models</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/settings-general-dark.png" width="420" alt="General settings"><br><sub>Settings</sub></td>
+    <td align="center" width="50%"><img src="docs/images/settings-codex-dark.png" width="420" alt="Codex settings with paths"><br><sub>Paths for each service</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/local-models-dark.png" width="420" alt="Ollama models with Load and Unload buttons"><br><sub>Local models</sub></td>
+    <td align="center" width="50%"><img src="docs/images/settings-pool-dark.png" width="420" alt="Codex Pool settings"><br><sub>Codex Pool settings</sub></td>
+  </tr>
+</table>
+
+## Installation
+
+1. Download `Claude-Multi-Router-<version>.zip` from the [latest release](https://github.com/knutwurst/claude-multi-router/releases/latest), unpack it and move the app to your Applications folder.
+2. Open the app. I don't have an Apple Developer ID, so macOS blocks the first start. Go to System Settings > Privacy & Security, scroll down and choose **Open Anyway**.
+3. Click the icon in the menu bar, open Settings with the gear and choose **Install plugin**.
+4. Restart open Claude Code sessions or run `/reload-plugins`. Then type `/router` and pick a model.
+
+You need macOS 13 or newer and Python 3.9 or newer. If Python is missing, run `xcode-select --install`. Add the services you want to use:
+
+| Service | What you need |
+|---|---|
+| Codex | The Codex CLI or the ChatGPT app, signed in |
+| Claude Code | The `claude` CLI with a Pro, Max, Team or Enterprise login |
+| DeepSeek | An API key, saved under Settings > DeepSeek |
+| Ollama | The Ollama app |
+| Codex with Pool | CodexPool, see below |
+
+GitHub Actions builds each release from the tagged source, and the release notes list the SHA-256 of the zip. Compare it with `shasum -a 256 Claude-Multi-Router-<version>.zip`.
+
+### Codex with Pool
+
+The screenshots show a card called **Codex with Pool**. It needs CodexPool, an extra tool of mine that is not public. I may release it later. Until then the card tells you that the tool is missing, and the Router leaves its models out of the list. You can use all other services without it.
 
 ## Plugin mode or Third-party mode
 
@@ -26,7 +115,7 @@ I tested both plugin cases with the Claude Code CLI and local test servers. I ha
 
 ## Choose the models in the list
 
-Click **Select models** in the app. Clear the checkbox of a service or a single model and save. Disabled entries disappear from the plugin picker and from Third-party mode, and the gateway rejects requests for them. For example, leave only **Codex with Pool** checked to hide Claude, DeepSeek and plain Codex.
+Click **Select models** in the app. Clear the checkbox of a service or a single model and save. Disabled entries disappear from the plugin picker and from Third-party mode, and the gateway rejects requests for them. For example, leave only **Codex** checked to hide Claude and DeepSeek.
 
 Keep at least one Third-party model enabled. **Ollama** controls the local Ollama models that the plugin adds. In Third-party mode, restart Claude Desktop to load the new list.
 
@@ -35,34 +124,6 @@ Keep at least one Third-party model enabled. **Ollama** controls the local Ollam
 In Settings, open **Ollama** and choose **Manage models** to load a model before you need it, or to unload it and free its memory. **Keep loaded** sets how long a model stays in memory after an answer: 30 minutes by default, any time up to 7 days, or until you unload it. A new time also applies to models that are loaded now. Loading a model does not read a chat in advance, so the first message of a chat still takes its full time.
 
 The Router can run Ollama in the background, so you don't have to open the Ollama app. The app must stay installed, because it contains the `ollama` program. Click **Start** in the same window, or check **Start and stop Ollama with the Router**. The Router uses the model folder and context length from your Ollama settings and accepts connections from this Mac only. If the model folder is on a drive that is not connected, the Router tries again every 30 seconds for about 10 minutes. It never stops an Ollama that you started yourself.
-
-## Install
-
-You need macOS 13 or newer, Xcode Command Line Tools and Python 3.9 or newer. Add the services you want to use:
-
-- **DeepSeek:** an API key
-- **Codex:** the Codex CLI or the ChatGPT app, signed in
-- **Codex with Pool:** the `codex-pool` command from CodexPool, with "Start on main" turned off
-- **Claude Code:** the `claude` CLI with a Pro, Max, Team or Enterprise login
-- **Third-party mode:** existing Claude Desktop configuration files, including the gateway profile folder
-
-Run the installer from the repository folder, then open `Claude Multi Router.app`:
-
-```sh
-bash install.command
-```
-
-macOS forgets the app's permissions after each build, such as access to external drives, because the default signature changes. To keep them, create a local signing certificate once and run the installer again:
-
-```sh
-bash app/make_signing_cert.sh
-```
-
-The script stores the certificate in your login keychain. It is valid on your Mac for 10 years and does not replace an Apple Developer ID.
-
-The script runs the router tests, builds the app and signs it ad hoc. Keep Python installed, because the app starts the gateway with it.
-
-Open Settings to save a DeepSeek key, start the app at login or show a Dock icon. In **General**, choose **Install plugin** to add or update the plugin, then run `/reload-plugins` in open sessions. The [plugin guide](plugin/README.md) lists the commands.
 
 ## Local settings
 
@@ -113,9 +174,7 @@ The Router reads the marked section for each matching request. A missing file or
 
 The dashboard counts requests, errors and tokens per service. "Unconfirmed" means that the reply contained no model ID. Limits come from the last CLI response and can be out of date. The app stores metadata for the last 100 requests and no chat text.
 
-The gateway listens on `127.0.0.1` and requires its token. It sends your prompt, chat history and tool results to the service you choose. With Codex Pool, a rotation can send the same request again through another account.
-
-"Codex with Pool" runs on your main Codex account. The coordinator can split a request into parallel text-only tasks for `gpt-6-luna` pool workers, at most one per enabled pool account and never more than 16. Simple requests run without workers. When it delegates, the main account handles two calls: the plan and the final answer.
+The gateway listens on `127.0.0.1` and requires its token. It sends your prompt, chat history and tool results to the service you choose.
 
 The Router keeps Codex chats open in memory and sends only the new messages, so Codex can serve the earlier part from its prompt cache. The first request of a chat costs the full input. The same applies after you switch the model, service or account, edit earlier messages, compact the chat, restart the Router or pause for more than an hour. The app shows the cached share per service and for the latest request. DeepSeek and Claude chats use the cache the same way.
 
@@ -123,15 +182,35 @@ The Router checks each follow-up request that arrives within five minutes. If a 
 
 The Claude and Codex cards show the 5-hour and 7-day limits and refresh them every minute while the window is open. The menu on each card picks the account the Router uses. "Add account" opens the sign-in page in your browser and stores that login in its own folder, so your existing Claude Code and Codex logins stay as they are. To use a second ChatGPT workspace, add an account and choose the workspace during sign-in.
 
+The gateway supports `POST /v1/messages`. Codex and Claude Code replies arrive in one piece. I have not confirmed image support.
+
+### If you have CodexPool
+
+Turn off "Start on main" in CodexPool. **Codex with Pool** runs on your main Codex account. The coordinator can split a request into parallel text-only tasks for `gpt-6-luna` pool workers, at most one per enabled pool account and never more than 16. Simple requests run without workers. When it delegates, the main account handles two calls: the plan and the final answer.
+
+**Pool only** skips the main account and sends the whole request through `codex-pool`. A rotation can send the same request again through another account.
+
 The Codex with Pool card shows the average use across the enabled workers, separately for each limit length. Codex reports percentages without absolute amounts, so every worker counts the same. The reset date is the next one in the group. The Router checks these limits every five minutes, and **Refresh** checks them at once. You need a `codex-pool` version with `status --json`.
 
 The Router opens the CodexPool menu bar app when it starts, if your `codex-pool` command belongs to that app. You can turn this off in Settings under **Codex Pool**. Quitting the Router leaves CodexPool open. Pool requests also work while the CodexPool app is closed.
 
-"Pool only" skips the main account and sends the whole request through `codex-pool`. The app lists the Luna models here, because free ChatGPT accounts in the pool reject the larger ones.
+## Building
 
-The gateway supports `POST /v1/messages`. Codex and Claude Code replies arrive in one piece. I have not confirmed image support.
+You need Xcode Command Line Tools. The script runs the router tests, builds the app and puts it into the repository folder:
 
-## Development
+```sh
+bash install.command
+```
+
+macOS forgets the app's permissions after each build, such as access to external drives, because the default signature changes. To keep them, create a local signing certificate once and run the script again:
+
+```sh
+bash app/make_signing_cert.sh
+```
+
+It stores the certificate in your login keychain. The certificate is valid on your Mac for 10 years and does not replace an Apple Developer ID.
+
+### Tests
 
 ```sh
 (cd router && python3 -m unittest -q)
@@ -140,10 +219,30 @@ The gateway supports `POST /v1/messages`. Codex and Claude Code replies arrive i
 
 The router tests use a temporary home folder and do not touch your Claude profiles. The CLI test needs `claude` on your PATH and talks to local test servers.
 
+### Releases
+
+Set the version in `VERSION`, write `docs/releases/<version>.md` and push the tag `v<version>`. GitHub Actions tests and builds the app for Apple silicon and Intel and publishes the release.
+
 ## Uninstall
 
 Select **Plugin mode** and turn off the login item. Remove the plugin with the commands in the [plugin guide](plugin/README.md#uninstall), then delete the app and its data folder.
 
+## Disclaimer
+
+This is an independent project. It is not affiliated with or endorsed by Anthropic, OpenAI, DeepSeek or Ollama. You use your own accounts and keys, and the terms of each service apply.
+
 ## Credits
 
 The plugin includes code from [Ollama for Claude Code](https://github.com/ollama/ollama-claude-code), used under the [MIT License](plugin/LICENSE).
+
+## Support
+
+If you like what I do, you can buy me a coffee*:
+
+<p align="center">
+  <a href="https://ko-fi.com/knutwurst"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-on%20Ko--fi-00BFA5?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Support me on Ko-fi" width="380"></a>
+</p>
+
+<sub>*It doesn't have to be a generous donation. A few cents are enough to show me who is interested in further development. So the motivation stays and I just know that I am not programming for the bin ;)</sub>
+
+Copyright © 2026 Knutwurst.

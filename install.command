@@ -6,6 +6,10 @@ target="$(pwd -P)"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin"
 (cd router && python3 -m unittest -q)
 bundle="$target/Claude Multi Router.app"
+version="$(<VERSION)"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION must look like 1.2.3." >&2; exit 1; }
+# The release build sets both architectures. A local build needs only its own.
+archs="${ROUTER_ARCHS:-$(uname -m)}"
 mkdir -p "$target/.build"
 build_dir="$(mktemp -d "$target/.build/install.XXXXXX")"
 staged_bundle="$build_dir/Claude Multi Router.app"
@@ -14,7 +18,7 @@ backup_bundle="$target/.Claude Multi Router.contents-backup.$$"
 cleanup() { rm -rf "$build_dir"; }
 trap cleanup EXIT
 mkdir -p "$staged_bundle/Contents/MacOS" "$staged_bundle/Contents/Resources" "$target/.build/module-cache"
-cat > "$staged_bundle/Contents/Info.plist" <<'PLIST'
+cat > "$staged_bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -24,8 +28,8 @@ cat > "$staged_bundle/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>Claude Multi Router</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>$version</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSUIElement</key><true/>
@@ -36,7 +40,13 @@ cp router/router.py router/sessions.py router/cache_guard.py router/ollama.py ro
 mkdir "$staged_bundle/Contents/Resources/plugin"
 (cd plugin && cp -R .claude-plugin hooks types assets README.md LICENSE "$staged_bundle/Contents/Resources/plugin/")
 rm -rf "$staged_bundle/Contents/Resources/plugin/.claude-plugin/types"
-xcrun swiftc -swift-version 5 -O -module-cache-path "$target/.build/module-cache" app/*.swift -o "$staged_bundle/Contents/MacOS/ClaudeMultiRouter"
+binaries=()
+for arch in $archs; do
+  # Without a target, the app would only start on the macOS version of the build machine.
+  xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" -module-cache-path "$target/.build/module-cache" app/*.swift -o "$build_dir/router-$arch"
+  binaries+=("$build_dir/router-$arch")
+done
+lipo -create "${binaries[@]}" -output "$staged_bundle/Contents/MacOS/ClaudeMultiRouter"
 mkdir "$build_dir/AppIcon.iconset"
 "$staged_bundle/Contents/MacOS/ClaudeMultiRouter" --export-icon "$build_dir/AppIcon.iconset"
 iconutil -c icns "$build_dir/AppIcon.iconset" -o "$staged_bundle/Contents/Resources/AppIcon.icns"

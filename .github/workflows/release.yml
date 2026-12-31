@@ -1,0 +1,40 @@
+# A tag vX.Y.Z tests and builds the app for Apple silicon and Intel and publishes the release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the version
+        run: |
+          version="$(<VERSION)"
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "::error::VERSION is $version, but the tag is $GITHUB_REF_NAME."; exit 1; }
+          test -s "docs/releases/$version.md"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "ZIP=Claude-Multi-Router-$version.zip" >> "$GITHUB_ENV"
+      - name: Test and build
+        run: ROUTER_ARCHS="arm64 x86_64" bash install.command
+      - name: Package
+        run: |
+          app="Claude Multi Router.app"
+          lipo "$app/Contents/MacOS/ClaudeMultiRouter" -verify_arch arm64 x86_64
+          ditto -c -k --norsrc --keepParent "$app" "$ZIP"
+          mkdir "$RUNNER_TEMP/check"
+          ditto -x -k "$ZIP" "$RUNNER_TEMP/check"
+          codesign --verify --deep --strict "$RUNNER_TEMP/check/$app"
+          { cat "docs/releases/$VERSION.md"; printf '\nSHA-256 of `%s`: `%s`\n' "$ZIP" "$(shasum -a 256 "$ZIP" | cut -d' ' -f1)"; } > "$RUNNER_TEMP/notes.md"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$ZIP" --verify-tag --title "Claude Multi Router $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
