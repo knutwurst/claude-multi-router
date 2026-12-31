@@ -96,7 +96,7 @@ class UsageTests(unittest.TestCase):
      def __enter__(self):return self
      def __exit__(self,*args):pass
      def read(self):return b'{"balance_infos":[{"currency":"USD","total_balance":"12.50"}]}'
-    with patch('urllib.request.urlopen',return_value=Response()) as urlopen:
+    with patch('urllib.request.urlopen',return_value=Response()) as urlopen, patch.object(r,'_refresh_pool_limits',return_value=False):
      data=r.refresh_usage()
     req=urlopen.call_args.args[0]
     self.assertEqual(req.full_url,'https://api.deepseek.com/user/balance')
@@ -104,7 +104,7 @@ class UsageTests(unittest.TestCase):
     deepseek=next(x for x in data['services'] if x['name']=='DeepSeek')
     self.assertEqual(deepseek['quota'],'12.50 USD')
  def test_refresh_without_key_makes_no_request(self):
-    with patch('urllib.request.urlopen') as urlopen:
+    with patch('urllib.request.urlopen') as urlopen, patch.object(r,'_refresh_pool_limits',return_value=False):
      data=r.refresh_usage()
     urlopen.assert_not_called()
     names={x['name'] for x in data['services']}

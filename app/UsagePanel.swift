@@ -40,10 +40,17 @@ final class UsageOverview: NSView {
         "Codex with Pool": ("person.2.fill", .systemTeal), "DeepSeek": ("water.waves", .systemBlue)
     ]
     private var accounts: [String: Any] = [:]
+    private var poolLimits: [String: Any]?
     private let resetFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_GB")
         formatter.dateFormat = "d MMM, HH:mm"
+        return formatter
+    }()
+    private let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_GB")
+        formatter.dateFormat = "d MMM"
         return formatter
     }()
     private var lastSnapshot = ""
@@ -53,6 +60,7 @@ final class UsageOverview: NSView {
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         lastSnapshot = raw
         accounts = object["accounts"] as? [String: Any] ?? [:]
+        poolLimits = object["pool_limits"] as? [String: Any]
         subviews.forEach { $0.removeFromSuperview() }
         let since = object["since"] as? String ?? ""
         if !since.isEmpty {
@@ -151,8 +159,10 @@ final class UsageOverview: NSView {
         } else if name == "DeepSeek" {
             line("Balance", clean(row["quota"] as? String) ?? "No data yet", y: 110, in: content)
             line("Limits", "None, prepaid", color: .secondaryLabelColor, y: 130, in: content)
+        } else if poolServices.contains(name) {
+            poolLines(in: content)
         } else {
-            line("Limits", "Not reported for pool accounts", color: .secondaryLabelColor, y: 110, in: content)
+            line("Limits", "No data yet", color: .secondaryLabelColor, y: 110, in: content)
         }
 
         let names = name == "Codex with Pool" ? poolServices : [activityService(for: name)]
@@ -305,6 +315,32 @@ final class UsageOverview: NSView {
         let snapshot = lastSnapshot
         lastSnapshot = ""
         render(snapshot)
+    }
+
+    /// The most common window gets a meter, up to two others a text line. The tooltip lists all of them.
+    private func poolLines(in content: NSView) {
+        let groups = poolLimits?["groups"] as? [[String: Any]] ?? []
+        guard !groups.isEmpty else {
+            line("Limits", "No data yet", color: .secondaryLabelColor, y: 110, in: content)
+            return
+        }
+        let workers = number(poolLimits?["workers"]) ?? 0
+        let existing = content.subviews.count
+        var details: [String] = []
+        for (index, group) in groups.enumerated() {
+            let count = number(group["accounts"]) ?? 0
+            let percent = (group["usedPercent"] as? Double ?? 0).rounded()
+            let name = group["label"] as? String ?? "Limit"
+            let reset = (group["nextReset"] as? Double).map { Date(timeIntervalSince1970: $0) }
+            let used = (count > 1 ? "avg. " : "") + "\(Int(percent))% used"
+            details.append("\(name): \(used), \(count) of \(workers) workers" + (reset.map { ", next reset " + resetFormatter.string(from: $0) } ?? ""))
+            let label = "\(name), \(count) of \(workers) workers" + (reset.map { ", next reset " + dayFormatter.string(from: $0) } ?? "")
+            let color: NSColor? = percent >= 90 ? Design.critical : percent >= 75 ? Design.warning : nil
+            if index == 0 { meterLine(label, used, percent / 100, color ?? .systemBlue, alert: percent >= 90, y: 110, in: content) }
+            else if index < 3 { line(label, used, color: color ?? .labelColor, y: 121 + Double(index) * 15, in: content) }
+        }
+        let tip = details.joined(separator: "\n") + "\nPercentages are averages across the workers in each group. A reset applies to one or more of them, not to the whole pool."
+        content.subviews.dropFirst(existing).forEach { $0.toolTip = tip }
     }
 
     private func line(_ label: String, _ value: String, color: NSColor = .labelColor, x: Double = 0, y: Double, width: Double? = nil, in parent: NSView) {

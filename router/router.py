@@ -1,4 +1,4 @@
-import re,os,json,secrets,sys,shutil,tempfile,subprocess,hmac,uuid,time,stat,fcntl,datetime,hashlib,threading,zoneinfo,signal
+import re,os,json,secrets,sys,shutil,tempfile,subprocess,hmac,uuid,time,stat,fcntl,datetime,hashlib,threading,zoneinfo,signal,math
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
@@ -255,7 +255,11 @@ def usage_data():
     activity=c.get('activity',[])
     providers={provider:accounts(provider,c) for provider in ACCOUNT_PROVIDERS}
     known={provider:{'selected':x['selected'],'items':[{'id':i['id'],'title':_account_title(i)} for i in x['items']]} for provider,x in providers.items()}
-    return {'accounts':known,'since':c.get('usage_since') or datetime.date.today().isoformat(),'services':_usage_services(c),'activity':activity if isinstance(activity,list) else []}
+    pool=c.get('pool_limits')
+    pool_data=None
+    if isinstance(pool,dict) and _finite_number(pool.get('checked')) and time.time()-pool['checked']<=3600 and type(pool.get('workers')) is int and pool['workers']>=0 and isinstance(pool.get('windows'),list):
+        pool_data={'checked':pool['checked'],'workers':pool['workers'],'groups':_pool_groups(pool)}
+    return {'accounts':known,'since':c.get('usage_since') or datetime.date.today().isoformat(),'services':_usage_services(c),'activity':activity if isinstance(activity,list) else [],'pool_limits':pool_data}
 def refresh_usage():
     c=config();origin,key=deepseek_target(c)
     if key and origin==paths.DEEPSEEK_DEFAULT:
@@ -272,7 +276,7 @@ def refresh_usage():
                 if not isinstance(row,dict):row=_empty_usage();stats['DeepSeek']=row
                 row['quota']=quota
             update_config(save_quota)
-    return refresh_limits()
+    return refresh_limits(manual=True)
 def _merge_usage(target,value):
     if not isinstance(target,dict) or not isinstance(value,dict):return
     if isinstance(value.get('actual_model'),str) and value['actual_model']:target['actual_model']=value['actual_model']
@@ -914,14 +918,62 @@ def _store_account(provider,account,identity=None,limits=None,select=False):
     update_config(change)
 def _account_status(provider,account=None):
     return (_codex_status if provider=='codex' else _claude_status)(account)
-def refresh_limits():
+def _pool_limit_snapshot():
+    binary=pool_ready();root=str(pool_root())
+    env=provider_env(os.environ.copy(),'pool');env['CODEXPOOL_ROOT']=root
+    for key in ('OPENAI_API_KEY','CODEX_API_KEY','ANTHROPIC_API_KEY'):env.pop(key,None)
+    result=subprocess.run([binary,'status','--json'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=60,env=env,cwd=STATE,text=True)
+    if result.returncode:raise ValueError('codex-pool status failed.')
+    data=json.loads(result.stdout)
+    if not isinstance(data,dict) or type(data.get('version')) is not int or data['version']!=1 or not _finite_number(data.get('generatedAt')) or not isinstance(data.get('accounts'),list):raise ValueError('Invalid codex-pool status.')
+    windows=[]
+    for account in data['accounts']:
+        if not isinstance(account,dict) or not isinstance(account.get('label'),str) or 'plan' not in account or (account['plan'] is not None and not isinstance(account['plan'],str)) or account.get('state') not in ('ready','limited','signedOut','error'):
+            raise ValueError('Invalid codex-pool account.')
+        account_windows=account.get('windows')
+        if not isinstance(account_windows,list):raise ValueError('Invalid codex-pool windows.')
+        for item in account_windows:
+            if not isinstance(item,dict) or not _finite_number(item.get('minutes')) or item['minutes']<=0 or not _finite_number(item.get('usedPercent')):
+                raise ValueError('Invalid codex-pool window.')
+            if 'resetsAt' not in item:raise ValueError('Invalid codex-pool reset time.')
+            resets=item['resetsAt']
+            if resets is not None and not _finite_number(resets):raise ValueError('Invalid codex-pool reset time.')
+            if account['state'] in ('ready','limited'):
+                windows.append({'minutes':item['minutes'],'usedPercent':max(0.0,min(100.0,item['usedPercent'])),'resetsAt':resets})
+    return {'checked':int(time.time()),'workers':len(data['accounts']),'windows':windows}
+def _finite_number(value):return type(value) in (int,float) and math.isfinite(value)
+def _refresh_pool_limits():
+    try:
+        snapshot=_pool_limit_snapshot()
+        update_config(lambda c:c.update(pool_limits=snapshot))
+        return True
+    except Exception:return False
+def _pool_groups(snapshot):
+    now=time.time();groups={}
+    for window in snapshot.get('windows',[]):
+        reset=window.get('resetsAt')
+        if reset is not None and reset<=now:continue
+        hours=max(1,int(round(window['minutes']/60)))
+        group=groups.setdefault(hours,{'label':'','used':[],'resets':[]})
+        group['used'].append(window['usedPercent'])
+        if reset is not None:group['resets'].append(reset)
+    result=[]
+    for hours,group in groups.items():
+        days=hours/24
+        label=f'{int(days)}-day limit' if hours>24 and days.is_integer() else '24-hour limit' if hours==24 else f'{hours}-hour limit'
+        result.append({'label':label,'usedPercent':sum(group['used'])/len(group['used']),'accounts':len(group['used']),'nextReset':min(group['resets']) if group['resets'] else None,'_hours':hours})
+    return [{key:value for key,value in item.items() if key!='_hours'} for item in sorted(result,key=lambda item:(-item['accounts'],-item['_hours']))]
+def refresh_limits(manual=False,include_pool=True):
     selected={provider:accounts(provider)['selected'] for provider in ACCOUNT_PROVIDERS}
     def load(provider):
         try:return provider,_account_status(provider,selected[provider])
         except (OSError,ValueError,subprocess.SubprocessError):return provider,None
+    pool_due=include_pool and (manual or time.time()-config().get('pool_limits_attempt',0)>=300)
+    if pool_due:update_config(lambda c:c.update(pool_limits_attempt=int(time.time())))
     with ThreadPoolExecutor(max_workers=2) as executor:results=list(executor.map(load,ACCOUNT_PROVIDERS))
     for provider,status in results:
         if status:_store_account(provider,selected[provider],*status)
+    if pool_due:_refresh_pool_limits()
     return usage_data()
 def select_account(provider,account):
     if provider not in ACCOUNT_PROVIDERS or account not in [x['id'] for x in accounts(provider)['items']]:raise ValueError('Unknown account.')
@@ -957,7 +1009,7 @@ def remove_account(provider,account):
         c['accounts']={**c.get('accounts',{}),provider:stored}
     update_config(change)
     shutil.rmtree(home,ignore_errors=True)
-    return refresh_limits()
+    return refresh_limits(include_pool=False)
 def codex_binary():
     if override:=executable_override('codex_binary'):return override
     candidates=[]
