@@ -38,6 +38,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private var limitsLoaded = Date.distantPast
     private let backgroundMode = CommandLine.arguments.contains("--background")
     private let showDockKey = "RouterShowDockIcon"
+    private let startPoolKey = "RouterStartPoolApp"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         app.setActivationPolicy(UserDefaults.standard.bool(forKey: showDockKey) ? .regular : .accessory)
@@ -53,6 +54,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             }
         }
         launchOllama()
+        if startsPoolApp { launchPoolApp() }
         loadDesktopDirectories()
         if !backgroundMode { showWindow(nil) }
     }
@@ -76,6 +78,26 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         runReadOnlyCommand("ollama", arguments: ["launch"]) { [weak self] result in
             guard case .failure = result, attempts > 1 else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self?.launchOllama(attempts: attempts - 1) }
+        }
+    }
+
+    /// On unless the user turned it off.
+    private var startsPoolApp: Bool { UserDefaults.standard.object(forKey: startPoolKey) as? Bool ?? true }
+
+    /// Opens the CodexPool menu bar app that ships the codex-pool command in use. Nothing happens if there is none.
+    private func launchPoolApp() {
+        runReadOnlyCommand("provider-paths") { [weak self] result in
+            guard let raw = try? result.get(),
+                  let object = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any],
+                  let binary = (object["effective"] as? [String: Any])?["pool_binary"] as? String,
+                  let bundle = PoolApp.bundle(containing: binary), !PoolApp.isRunning else { return }
+            let options = NSWorkspace.OpenConfiguration()
+            options.activates = false
+            options.addsToRecentItems = false
+            NSWorkspace.shared.openApplication(at: bundle, configuration: options) { _, error in
+                guard let error else { return }
+                DispatchQueue.main.async { self?.setStatus("CodexPool did not start", detail: error.localizedDescription, failed: true) }
+            }
         }
     }
 
@@ -582,6 +604,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             .init(title: "Claude Code plugin", detail: "Add the /router command to Claude Code or update it.", button: "Install plugin") { [weak self] in self?.installPluginAction(nil) },
             .init(title: "Original configuration", detail: "Bring back the Claude files saved before the first mode change.", button: "Restore") { [weak self] in self?.restoreAction(nil) },
         ], providers: [
+            3: [.init(title: "Start CodexPool with the Router", detail: "Open the CodexPool menu bar app when the Router starts.", checked: { [weak self] in self?.startsPoolApp ?? false }) { [weak self] in self?.togglePoolApp() }],
             4: [.init(title: "API key", detail: "Save a key for the address in use.", button: "Save key", needsSavedPaths: true) { [weak self] in self?.keyAction(nil) }],
             5: [.init(title: "Local models", detail: "Load or unload models and choose how long they stay in memory.", button: "Manage models", needsSavedPaths: true) { [weak self] in self?.ollamaAction(nil) }],
         ])
@@ -590,6 +613,12 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     @objc private func toggleLogin(_ sender: Any?) {
         do { try RouterLogin.setEnabled(!RouterLogin.enabled) }
         catch { setStatus("Could not change the login setting", detail: error.localizedDescription, failed: true) }
+    }
+
+    private func togglePoolApp() {
+        let start = !startsPoolApp
+        UserDefaults.standard.set(start, forKey: startPoolKey)
+        if start { launchPoolApp() }
     }
 
     @objc private func toggleDockIcon(_ sender: Any?) {

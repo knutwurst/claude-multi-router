@@ -125,6 +125,8 @@ The Claude and Codex cards show the 5-hour and 7-day limits and refresh them eve
 
 The Codex with Pool card shows the average use across the enabled workers, separately for each limit length. Codex reports percentages without absolute amounts, so every worker counts the same. The reset date is the next one in the group. The Router checks these limits every five minutes, and **Refresh** checks them at once. You need a `codex-pool` version with `status --json`.
 
+The Router opens the CodexPool menu bar app when it starts, if your `codex-pool` command belongs to that app. You can turn this off in Settings under **Codex Pool**. Quitting the Router leaves CodexPool open. Pool requests also work while the CodexPool app is closed.
+
 "Pool only" skips the main account and sends the whole request through `codex-pool`. The app lists the Luna models here, because free ChatGPT accounts in the pool reject the larger ones.
 
 The gateway supports `POST /v1/messages`. Codex and Claude Code replies arrive in one piece. I have not confirmed image support.
