@@ -30,7 +30,7 @@ final class ModelSettings: NSObject {
         for provider in providers {
             guard let id = provider["id"] as? String, let label = provider["label"] as? String else { continue }
             let available = provider["available"] as? Bool == true
-            let toggle = NSButton(checkboxWithTitle: available ? label : "\(label) (not available)", target: self, action: #selector(selectionChanged(_:)))
+            let toggle = NSButton(checkboxWithTitle: available ? label : "\(label) (\(["pool", "pool-only"].contains(id) ? "needs CodexPool, not public yet" : "not available"))", target: self, action: #selector(selectionChanged(_:)))
             toggle.font = .systemFont(ofSize: 13, weight: .semibold)
             toggle.state = provider["enabled"] as? Bool == true ? .on : .off
             if let last = list.arrangedSubviews.last { list.setCustomSpacing(14, after: last) }

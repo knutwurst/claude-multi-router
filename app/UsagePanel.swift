@@ -41,6 +41,7 @@ final class UsageOverview: NSView {
     ]
     private var accounts: [String: Any] = [:]
     private var poolLimits: [String: Any]?
+    private var poolInstalled = true
     private let resetFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_GB")
@@ -61,6 +62,7 @@ final class UsageOverview: NSView {
         lastSnapshot = raw
         accounts = object["accounts"] as? [String: Any] ?? [:]
         poolLimits = object["pool_limits"] as? [String: Any]
+        poolInstalled = object["pool_installed"] as? Bool != false
         subviews.forEach { $0.removeFromSuperview() }
         let since = object["since"] as? String ?? ""
         if !since.isEmpty {
@@ -319,6 +321,11 @@ final class UsageOverview: NSView {
 
     /// The most common window gets a meter, up to two others a text line. The tooltip lists all of them.
     private func poolLines(in content: NSView) {
+        guard poolInstalled else {
+            line("Needs CodexPool, an extra tool", "Not public yet", color: .secondaryLabelColor, y: 110, in: content)
+            line("All other services work without it.", "", y: 130, in: content)
+            return
+        }
         let groups = poolLimits?["groups"] as? [[String: Any]] ?? []
         guard !groups.isEmpty else {
             line("Limits", "No data yet", color: .secondaryLabelColor, y: 110, in: content)

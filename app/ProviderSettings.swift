@@ -210,7 +210,8 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
     private func render() {
         for view in body.arrangedSubviews { body.removeArrangedSubview(view); view.removeFromSuperview() }
         inputs.removeAll(); automaticButtons.removeAll(); visibleFields.removeAll()
-        row(detail(notes[page]))
+        let poolMissing = page == 3 && snapshot != nil && (snapshot?.effective["pool_binary"] ?? nil) == nil
+        row(detail(poolMissing ? "Codex with Pool needs CodexPool, an extra tool that is not public yet. All other services work without it." : notes[page]))
         if let snapshot {
             for (index, field) in fields[page].enumerated() {
                 let effective = snapshot.effective[field.id].flatMap { $0 } ?? "Not found"

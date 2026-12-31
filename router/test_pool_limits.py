@@ -35,6 +35,21 @@ class PoolLimitTests(unittest.TestCase):
         override.start()
         self.addCleanup(override.stop)
 
+    def test_usage_reports_a_missing_pool_command(self):
+        self.assertIs(r.usage_data()['pool_installed'], True)
+        with patch.object(r, 'pool_binary', side_effect=ValueError('missing')):
+            self.assertIs(r.usage_data()['pool_installed'], False)
+
+    def test_other_services_work_without_the_pool_command(self):
+        with patch.object(r, 'pool_binary', side_effect=ValueError('missing')), \
+                patch.object(r, 'codex_ready'), patch.object(r, 'hybrid_models', return_value={'models': ['gpt-6-luna']}):
+            found, _ = r._discover_models(('deepseek', 'claude'))
+            data = r.refresh_limits(manual=True)
+        self.assertEqual(found['codex'], ['gpt-6-luna'])
+        self.assertEqual(found['pool'], [])
+        self.assertEqual(found['pool-only'], [])
+        self.assertIsNone(data['pool_limits'])
+
     def write_pool(self, accounts, **extra):
         self.pool_root.joinpath('pool.json').write_text(json.dumps({'startOnMain': False, 'accounts': accounts, **extra}))
 

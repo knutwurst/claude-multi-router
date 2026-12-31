@@ -259,7 +259,7 @@ def usage_data():
     pool_data=None
     if isinstance(pool,dict) and _finite_number(pool.get('checked')) and time.time()-pool['checked']<=3600 and type(pool.get('workers')) is int and pool['workers']>=0 and isinstance(pool.get('windows'),list):
         pool_data={'checked':pool['checked'],'workers':pool['workers'],'groups':_pool_groups(pool)}
-    return {'accounts':known,'since':c.get('usage_since') or datetime.date.today().isoformat(),'services':_usage_services(c),'activity':activity if isinstance(activity,list) else [],'pool_limits':pool_data}
+    return {'accounts':known,'since':c.get('usage_since') or datetime.date.today().isoformat(),'services':_usage_services(c),'activity':activity if isinstance(activity,list) else [],'pool_limits':pool_data,'pool_installed':pool_installed()}
 def refresh_usage():
     c=config();origin,key=deepseek_target(c)
     if key and origin==paths.DEEPSEEK_DEFAULT:
@@ -1202,10 +1202,13 @@ def hybrid(d,usage=None,model_override=None,effort=None):
             _merge_usage(usage,final_usage)
 def pool_binary():
     binary=executable_override('pool_binary') or shutil.which('codex-pool')
-    if not binary:raise ValueError('codex-pool is not on PATH. Install it or select its executable in Settings.')
+    if not binary:raise ValueError('Codex with Pool needs CodexPool, an extra tool that is not public yet. If you have it, select the codex-pool executable in Settings.')
     if not os.access(binary,os.X_OK):raise ValueError('codex-pool is not executable.')
     return binary
 
+def pool_installed():
+    try:return bool(pool_binary())
+    except ValueError:return False
 def pool_ready():
     try:
         c=read(pool_config())
