@@ -9,7 +9,7 @@ bundle="$target/Claude Multi Router.app"
 mkdir -p "$target/.build"
 build_dir="$(mktemp -d "$target/.build/install.XXXXXX")"
 staged_bundle="$build_dir/Claude Multi Router.app"
-backup_bundle="$target/.Claude Multi Router.backup.$$"
+backup_bundle="$target/.Claude Multi Router.contents-backup.$$"
 [[ ! -e "$backup_bundle" && ! -L "$backup_bundle" && ! -L "$bundle" ]] || exit 1
 cleanup() { rm -rf "$build_dir"; }
 trap cleanup EXIT
@@ -48,17 +48,19 @@ else
   codesign --force --sign - "$staged_bundle"
 fi
 codesign --verify --deep --strict "$staged_bundle"
-if [[ -e "$bundle" ]]; then
-  mv "$bundle" "$backup_bundle"
+# Swap only the contents. Open Finder windows point to the bundle folder itself,
+# so a new folder would leave them with an icon that no longer opens.
+mkdir -p "$bundle"
+if [[ -e "$bundle/Contents" ]]; then
+  mv "$bundle/Contents" "$backup_bundle"
 fi
-if ! mv "$staged_bundle" "$bundle"; then
+if ! mv "$staged_bundle/Contents" "$bundle/Contents"; then
   if [[ -e "$backup_bundle" ]]; then
-    mv "$backup_bundle" "$bundle" || { echo "Could not replace the bundle. The backup is at: $backup_bundle" >&2; exit 1; }
+    mv "$backup_bundle" "$bundle/Contents" || { echo "Could not replace the bundle. The backup is at: $backup_bundle" >&2; exit 1; }
   fi
   echo "Could not replace the bundle." >&2
   exit 1
 fi
-if [[ -e "$backup_bundle" ]]; then
-  rm -rf "$backup_bundle"
-fi
+rm -rf "$backup_bundle"
+touch "$bundle"
 echo "Built: $bundle"
