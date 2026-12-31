@@ -96,15 +96,21 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
 
   const modelLabel = models.find(one => one.value === value)?.label ?? value ?? ''
   const draftModelColumnsWithModeLabels = e.props.bodyColumns - Object.values(draftColumns).reduce((sum, columns) => sum + columns, 0)
-  const draftModeLabelsVisible = !isDraft || shorten(modelLabel, draftModelColumnsWithModeLabels) === modelLabel
+  const modeLabelsVisible = isDraft
+    ? draftModelColumnsWithModeLabels >= draftModelMinimum + draftColumns.padding
+    : !isDesktop || modelColumns > 16
   const modeButtons = modes.map(one => {
     const isActive = one.value === position
-    // The draft also drops pictures inside buttons, so the text has to show the active mode.
+    // The draft drops pictures inside buttons, so text must show the active mode.
     const mark = isActive ? '●' : '○'
-    return { ...one, isActive, text: isDraft ? `${mark}${draftModeLabelsVisible ? ` ${one.label}` : ''}` : one.label }
+    return { ...one, isActive, text: isDesktop ? `${mark}${modeLabelsVisible ? ` ${one.label}` : ''}` : one.label }
   })
-  const draftModeColumns = draftModeLabelsVisible ? draftColumns.modes : modes.length
+  const draftModeColumns = modeLabelsVisible ? draftColumns.modes : modes.length
   const draftModelColumns = e.props.bodyColumns - draftColumns.status - draftColumns.service - draftColumns.effort - draftModeColumns - draftColumns.padding
+  const responsiveModelColumns = modeLabelsVisible ? modelColumns : Math.max(16, Math.min(
+    modelColumns + controlColumns - modes.length,
+    e.props.bodyColumns - serviceColumns - effortColumns - spacingColumns - modes.length
+  ))
   const serviceMenu: Menu = { key: 'service', value: service, options: services, onSelect: pickService }
   const modelMenu: Menu = { key: 'model', title: isDraft ? shorten(modelLabel, draftModelColumns) : undefined, value, options: models, searchable: true, onSelect: actions.setModel }
   const effortMenu: Menu = { key: 'reasoning-effort', value: effort, options: efforts, onSelect: actions.setEffort }
@@ -130,12 +136,12 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
           {Svg ? <Svg source={statusDot(status)} alt={statusLabel} width={12} height={12} /> : <Text color={statusColor}>●</Text>}
         </Box>
         {isDesktop ? field(serviceMenu, isDraft ? draftColumns.service : serviceColumns) : null}
-        {field(modelMenu, isDraft ? draftModelMinimum : modelColumns)}
+        {field(modelMenu, isDraft ? draftModelMinimum : responsiveModelColumns)}
         {field(effortMenu, isDraft ? draftColumns.effort : effortColumns)}
         <Box key="mode" flexDirection="row" flexShrink={0} columnGap={isDesktop ? 0 : 1}>
           {modeButtons.map(({ isActive, text, ...one }, index) => (
             <Button key={`mode-${one.value}`} plain label={one.label} onPress={() => actions.setMode(one.value as Mode | 'never')}>
-              {isDesktop && Svg && !isDraft
+              {isDesktop && Svg && !isDraft && modeLabelsVisible
                 ? <Svg source={sliderSegment(one.label, index, isActive)} alt={one.label} width={78} height={28} />
                 : <Text size={isDraft ? 'footnote' : undefined} weight={isActive ? 'bold' : undefined} color={isDraft && isActive ? 'success' : undefined} dimColor={!isActive}>{text}</Text>}
             </Button>
