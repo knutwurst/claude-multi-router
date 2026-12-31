@@ -61,6 +61,20 @@ enum Design {
         }
     }
 
+    /// Tells the user something that needs no decision.
+    static func notice(_ title: String, detail: String, in window: NSWindow) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.alertStyle = .informational
+        if window.isVisible, window.attachedSheet == nil {
+            alert.beginSheetModal(for: window)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+    }
+
     static func drawRoutes(in rect: NSRect, color: NSColor, accent: NSColor, lineWidth: CGFloat, dot: CGFloat) {
         let start = NSPoint(x: rect.minX + dot, y: rect.midY)
         let ends = [rect.maxY - dot, rect.midY, rect.minY + dot].map { NSPoint(x: rect.maxX - dot, y: $0) }

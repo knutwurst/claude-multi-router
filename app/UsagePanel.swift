@@ -39,7 +39,7 @@ final class UsageOverview: NSView {
         pluginLabel.alignment = .right
         pluginButton.target = self
         pluginButton.action = #selector(installPlugin(_:))
-        pluginButton.toolTip = "Installs the plugin of this app. Run /reload-plugins in open Claude Code sessions afterwards."
+        pluginButton.toolTip = "Installs the plugin of this app"
         pluginButton.controlSize = .small
         pluginButton.font = .systemFont(ofSize: 11)
         pluginButton.bezelStyle = .rounded

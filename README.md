@@ -131,7 +131,7 @@ The plugin remembers the last model and reasoning effort for each service. When 
 
 ## Keep the plugin up to date
 
-The app and the plugin carry the same version number. The Router compares the plugin in Claude Code with the one in the app. If they differ or the plugin is missing, a hint with a button appears above the cards. Click it to install the plugin again, then run `/reload-plugins` in open sessions. In Third-party mode, the hint for a missing plugin stays hidden, because that mode works without it.
+The app and the plugin carry the same version number. The Router compares the plugin in Claude Code with the one in the app. If they differ or the plugin is missing, a hint with a button appears above the cards. Click it to install the plugin again. A message then reminds you to run `/reload-plugins` in open sessions. In Third-party mode, the hint for a missing plugin stays hidden, because that mode works without it.
 
 ## Arrange the cards
 

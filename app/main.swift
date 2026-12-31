@@ -725,7 +725,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
                 switch result {
                 case .success:
                     self.setStatus("", detail: "")
-                    self.providerSettings.report("Plugin installed. Run /reload-plugins in open sessions.", failed: false)
+                    Design.notice("Plugin installed", detail: "Run /reload-plugins in open Claude Code sessions.", in: self.dialogWindow)
                 case .failure(let error):
                     self.setStatus("Plugin not installed", detail: self.conciseError(error.localizedDescription, fallback: "Unknown error"), failed: true)
                 }
