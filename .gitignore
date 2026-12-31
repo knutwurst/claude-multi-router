@@ -23,3 +23,5 @@ plugin/.claude-plugin/types/
 .claude/
 CLAUDE*.md
 AGENTS.md
+docs/superpowers/
+.superpowers/
