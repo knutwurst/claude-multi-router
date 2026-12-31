@@ -4,7 +4,6 @@ import type { OpenMenu } from '../types'
 export type Menu = {
   key: string
   label?: string
-  title?: string
   part?: 'button' | 'list'
   value: string
   options: { value: string; label: string }[]
@@ -29,7 +28,7 @@ export function pickerMenu($: EngineInterface, e: RenderInput<'AbovePrompt' | 'P
   const { Box, Button, Input, Text } = $.ui.resolve(e)
   const { key, label, value, onSelect } = menu
   const selectedLabel = menu.options.find(one => one.value === value)?.label ?? value
-  const title = menu.title ?? [label, selectedLabel].filter(Boolean).join(': ')
+  const title = [label, selectedLabel].filter(Boolean).join(': ')
   const isOpen = open?.key === key
   const query = isOpen ? open.query ?? '' : ''
   const choices = menu.options.filter(one => one.value)
@@ -44,8 +43,10 @@ export function pickerMenu($: EngineInterface, e: RenderInput<'AbovePrompt' | 'P
     await setOpen(null)
     await onSelect(choice)
   }
+  // Desktop drops leading spaces, so its lists indent with fixed-width ones.
+  const indent = menu.part === 'list' ? '\u2003\u2005' : '  '
   const button = (one: Menu['options'][number]) => (
-    <Button key={`${key}-option-${one.value}`} plain label={`${one.value === value ? '✓ ' : '  '}${one.label}`} onPress={pick(one.value)} />
+    <Button key={`${key}-option-${one.value}`} plain label={`${one.value === value ? '✓ ' : indent}${one.label}`} onPress={pick(one.value)} />
   )
   const list = () => (
     <Box key={`${key}-list`} flexDirection="column" flexShrink={0} paddingX={1}>
@@ -68,12 +69,20 @@ export function pickerMenu($: EngineInterface, e: RenderInput<'AbovePrompt' | 'P
     </Box>
   )
   if (menu.part === 'list') return list()
+  if (menu.part === 'button') return (
+    <Button key={key} plain label={title} onPress={() => setOpen(isOpen ? null : { key })}>
+      <Box flexDirection="row" alignItems="center" columnGap="xs" minWidth={0} paddingX="xs">
+        <Text wrap="truncate-end">{title}</Text>
+        <Box flexShrink={0}><Text dimColor>{isOpen ? '▴' : '▾'}</Text></Box>
+      </Box>
+    </Button>
+  )
   return (
     <Box key={`${key}-menu`} flexDirection="column" alignItems="flex-start">
       {e.component === 'Pane' ? <Text weight="bold">{label}  <Text dimColor>{'↑↓ move · Enter select · Esc close'}</Text></Text> :
         <Button key={key} plain label={`${title}${isOpen ? ' ▴' : ' ▾'}`}
           onPress={() => setOpen(isOpen ? null : { key })} />}
-      {isOpen && menu.part !== 'button' ? list() : null}
+      {isOpen ? list() : null}
     </Box>
   )
 }

@@ -1,8 +1,12 @@
 const columnPixels = 8.8
-const chromePixels = 39
-const fillerPixels = 7
-const filler = '\u2002'
-const terminator = '\u00a0'
+const gapPixels = columnPixels
+const dotPixels = 12
+const caretPixels = 22
+const segmentPixels = 20
+const footnoteScale = 0.88
+const reserve = 1.04
+// A name keeps at least this much room, so short names never get cut.
+const shortestName = 72
 
 function characterPixels(character: string) {
   if (" .,·-:;ijlt'|()[]frI".includes(character)) return 4.2
@@ -11,22 +15,18 @@ function characterPixels(character: string) {
 }
 
 const textPixels = (text: string) => [...text].reduce((sum, character) => sum + characterPixels(character), 0)
+const total = (values: number[]) => values.reduce((sum, value) => sum + value, 0)
 
-const buttonPixels = 22
-const shortest = 5
-
-// Shortens a draft button's text to the columns it has, since the app never cuts it.
-export function shorten(text: string, columns: number) {
-  const room = columns * columnPixels - buttonPixels - textPixels(' ▾')
-  if (textPixels(text) <= room) return text
-  const characters = [...text]
-  while (characters.length > shortest && textPixels(characters.join('') + '…') > room) characters.pop()
-  return characters.join('') + '…'
-}
-
-export function fitLabel(label: string, columns: number) {
-  const text = textPixels(label)
-  const room = columns * columnPixels - chromePixels - text - characterPixels(' ')
-  const count = Math.floor(room / fillerPixels)
-  return count > 0 ? label + filler.repeat(count) + terminator : label
+// Picks the layout for the width. The titles are service, model and effort; service and model may shrink.
+export function fitBar(titles: string[], labels: string[], shortLabels: string[], columns: number) {
+  const room = columns * columnPixels
+  const names = titles.map(title => textPixels(title) + caretPixels)
+  const pickers = (widths: number[]) => dotPixels + total(widths) + gapPixels * widths.length
+  const modes = (texts: string[]) => gapPixels + total(texts.map(text => textPixels(text) * footnoteScale + segmentPixels))
+  const isShort = (pickers(names) + modes(labels)) * reserve > room
+  const shrunk = names.map((width, index) => index < 2 ? Math.min(width, shortestName + caretPixels) : width)
+  const isStacked = isShort && pickers(shrunk) + modes(shortLabels) > room
+  const floors = shrunk.map(width => Math.round(width / columnPixels * 10) / 10)
+  const starts = names.map((_, index) => Math.max(0, Math.min(columns - 24, Math.round(pickers(names.slice(0, index)) / columnPixels))))
+  return { isShort: isShort && !(isStacked && modes(labels) < room), isStacked, floors, starts }
 }
