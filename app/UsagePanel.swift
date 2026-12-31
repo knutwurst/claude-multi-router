@@ -39,6 +39,7 @@ final class UsageOverview: NSView {
         pluginLabel.alignment = .right
         pluginButton.target = self
         pluginButton.action = #selector(installPlugin(_:))
+        pluginButton.toolTip = "Installs the plugin of this app. Run /reload-plugins in open Claude Code sessions afterwards."
         pluginButton.controlSize = .small
         pluginButton.font = .systemFont(ofSize: 11)
         pluginButton.bezelStyle = .rounded
@@ -60,13 +61,16 @@ final class UsageOverview: NSView {
     var onAccountAction: ((AccountAction) -> Void)?
     var onKeyAction: ((String, String) -> Void)?
     var onCardsChange: ((Data) -> Void)?
-    var onOllamaStart: (() -> Void)?
+    var onOllamaAction: ((String) -> Void)?
     var onPluginInstall: (() -> Void)?
     private(set) var pluginState = ""
+    /// Messages and the running installation use the same line, so the hint makes room for them.
+    var hidesPluginHint = false { didSet { updatePluginHint() } }
+    private var pluginHint = false
     private(set) var pluginVersion: String?
     private let pluginLabel = Design.label("", size: 12, weight: .medium, color: Design.warning)
     private let pluginButton = NSButton(title: "", target: nil, action: nil)
-    private var ollamaStarting = false
+    private var ollamaBusy: String?
     private var ollamaError: String?
     var onResize: (() -> Void)?
     private let poolServices = ["Codex with Pool", "Pool only"]
@@ -120,12 +124,17 @@ final class UsageOverview: NSView {
     private func showPlugin(_ plugin: [String: Any]) {
         pluginState = plugin["state"] as? String ?? ""
         pluginVersion = plugin["version"] as? String
-        let hidden = plugin["hint"] as? Bool != true
+        pluginHint = plugin["hint"] as? Bool == true
+        updatePluginHint()
+    }
+
+    private func updatePluginHint() {
+        let hidden = !pluginHint || hidesPluginHint
         pluginLabel.isHidden = hidden
         pluginButton.isHidden = hidden
         guard !hidden else { return }
         let outdated = pluginState == "outdated"
-        pluginLabel.stringValue = outdated ? "Plugin \(pluginVersion ?? "?") does not match app \(About.version)" : "The Claude Code plugin is not installed"
+        pluginLabel.stringValue = !outdated ? "The Claude Code plugin is not installed" : pluginVersion == About.version ? "The plugin files do not match this app" : "Plugin \(pluginVersion ?? "?") does not match app \(About.version)"
         pluginButton.title = outdated ? "Update plugin" : "Install plugin"
         pluginButton.sizeToFit()
         pluginButton.setFrameOrigin(NSPoint(x: Design.width - pluginButton.frame.width + 4, y: -4))
@@ -135,8 +144,8 @@ final class UsageOverview: NSView {
     @objc private func installPlugin(_ sender: Any?) { onPluginInstall?() }
 
     /// Keeps the progress or the error on the card, because the next snapshot does not contain them.
-    func showOllamaStart(starting: Bool, error: String? = nil) {
-        ollamaStarting = starting
+    func showOllama(busy: String?, error: String? = nil) {
+        ollamaBusy = busy
         ollamaError = error
         redraw()
     }
@@ -404,10 +413,10 @@ final class UsageOverview: NSView {
         let running = ollama["running"] as? Bool == true
         let enabled = ollama["enabled"] as? Bool != false
         if !running, enabled {
-            line("Status", !info.ready ? "Not installed" : ollamaStarting ? "Starting" : "Not reachable", color: info.ready && !ollamaStarting ? Design.warning : .secondaryLabelColor, y: 104, in: content)
+            line("Status", !info.ready ? "Not installed" : ollamaBusy != nil ? "Starting" : "Not reachable", color: info.ready && ollamaBusy == nil ? Design.warning : .secondaryLabelColor, y: 104, in: content)
             guard info.ready else { return }
-            startButton(in: content)
-            if let ollamaError, !ollamaStarting {
+            ollamaButton("Start", in: content)
+            if let ollamaError, ollamaBusy == nil {
                 let note = Design.label(ollamaError, size: 11, color: Design.critical)
                 note.maximumNumberOfLines = 2
                 note.lineBreakMode = .byWordWrapping
@@ -418,9 +427,10 @@ final class UsageOverview: NSView {
             }
             return
         }
-        let state = Design.label(!enabled ? "Turned off in Select models" : "Running on this Mac", size: 11, color: .secondaryLabelColor)
+        let state = Design.label(!enabled ? "Turned off in Select models" : ollamaBusy ?? "Running on this Mac", size: 11, color: .secondaryLabelColor)
         state.alignment = .right
-        state.frame = NSRect(x: 110, y: 6, width: content.bounds.width - 108, height: 15)
+        let stop = running && enabled && ollama["managed"] as? Bool == true ? ollamaButton("Stop", in: content) : nil
+        state.frame = NSRect(x: 110, y: 6, width: (stop.map { $0.frame.minX - 6 } ?? content.bounds.width + 2) - 110, height: 15)
         content.addSubview(state)
         guard running else {
             line("Loaded model", "None", color: .secondaryLabelColor, y: 104, in: content)
@@ -446,8 +456,12 @@ final class UsageOverview: NSView {
         button.setAccessibilityLabel("Add \(info.service) API key")
     }
 
-    private func startButton(in content: NSView) {
-        headerButton("Start Ollama", action: #selector(startOllama(_:)), in: content).isEnabled = !ollamaStarting
+    @discardableResult
+    private func ollamaButton(_ verb: String, in content: NSView) -> NSButton {
+        let button = headerButton("\(verb) Ollama", action: #selector(ollamaAction(_:)), in: content)
+        button.identifier = .init(verb.lowercased())
+        button.isEnabled = ollamaBusy == nil
+        return button
     }
 
     @discardableResult
@@ -462,7 +476,7 @@ final class UsageOverview: NSView {
         return button
     }
 
-    @objc private func startOllama(_ sender: NSButton) { onOllamaStart?() }
+    @objc private func ollamaAction(_ sender: NSButton) { sender.identifier.map { onOllamaAction?($0.rawValue) } }
 
     @objc private func addKey(_ sender: NSButton) {
         guard let info = cards.first(where: { $0.id == sender.identifier?.rawValue }) else { return }

@@ -1,6 +1,7 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 import type { Mode, RouterModel, OpenMenu, ViewState } from '../types'
 import { modelForMode, type route } from './settings'
+import { serviceOf } from './catalog'
 import { statusDot } from './graphics'
 import { fitBar } from './fit'
 import { pickerMenu } from './menu'
@@ -10,6 +11,7 @@ const HELD_OFF = 'Claude responded instead of the Router. Check the plugin permi
 
 type UIActions = {
   setMode: (mode: Mode | 'never') => Promise<void>
+  setService: (service: string, fallback: string) => Promise<void>
   setModel: (model: string) => Promise<void>
   setEffort: (effort: string) => Promise<void>
   setOpenMenu: (open: OpenMenu) => Promise<void>
@@ -40,11 +42,6 @@ export function renderWelcome($: EngineInterface, e: RenderInput<'Welcome'>, mod
   </Box>
 }
 
-function serviceOf(label: string) {
-  const split = label.lastIndexOf(' · ')
-  return split < 0 ? { service: 'Other', short: label } : { service: label.slice(0, split), short: label.slice(split + 3) }
-}
-
 export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, state: ViewState & { route: ReturnType<typeof route> }, actions: UIActions) {
   const els = $.ui.resolve(e)
   const { Box, Button, Select, Text } = els
@@ -67,7 +64,7 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   const pickService = async (name: string) => {
     const candidates = entries.filter(one => one.service === name)
     const target = candidates.find(one => one.short === current?.short) ?? candidates[0]
-    if (target && target.value !== value) await actions.setModel(target.value)
+    if (target && target.value !== value) await actions.setService(name, target.value)
   }
 
   let models = isDesktop ? entries.filter(one => one.service === service).map(one => ({ value: one.value, label: one.short }))

@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
-import { modelForMode } from './settings'
-import type { Preferences, Thinking } from '../types'
+import { lastChoice, modelForMode, rememberChoice } from './settings'
+import type { Preferences, RouterModel, SavedPreferences, Thinking } from '../types'
+import { serviceOf } from './catalog'
 import { getConnection, RouterConnectionError, showModel, switchLoaded } from './gateway'
 import { isReachable, loadCatalog } from './discovery'
 import { endChat, getChat, notice, readView, saveChat, updateView } from './runtime'
@@ -72,15 +73,31 @@ async function persist($: EngineInterface, patch: Partial<Preferences>, owner?: 
   const connection = patch.model ? await getConnection($, chat.endpoint, patch.model) : undefined
   const confirmed = connection && patch.model ? await showModel($, connection, patch.model) : undefined
   if (id !== await $.session.id() || selection && selection !== selectionVersion) return getChat($, 'cached')
-  const saved = await saveChat($, id, patch.model ? { ...patch,
-    ...(chat.preferences.fullEffort && !confirmed?.efforts.includes(chat.preferences.fullEffort) ? { fullEffort: undefined } : {}),
+  const effort = 'fullEffort' in patch ? patch.fullEffort : chat.preferences.fullEffort
+  const saved = await saveChat($, id, patch.model ? { ...patch, fullEffort: effort && confirmed?.efforts.includes(effort) ? effort : undefined,
     enabled: patch.enabled ?? true, mode: chat.route.mode === 'subagent' ? 'subagent' : 'full' } : patch, chat)
+  if (patch.model || 'fullEffort' in patch) await remember($, confirmed ? [confirmed] : chat.models, saved.preferences)
   if (selection !== undefined && id === await $.session.id()) {
     if (confirmed) await updateView($, state => state.owner !== id
       ? state : { ...state, models: state.models.some(m => m.name === confirmed.name) ? state.models.map(m => m.name === confirmed.name ? confirmed : m) : [...state.models, confirmed], connectionIssue: undefined })
     if (saved.route.worker !== chat.route.worker) $.ui.invalidate('tool.describe')
   }
   return saved
+}
+
+// A failed write only costs the memory for the next service change, not the selection itself.
+async function remember($: EngineInterface, models: RouterModel[], preferences: SavedPreferences) {
+  const model = models.find(row => row.name === preferences.model)
+  if (model) await rememberChoice($, serviceOf(model.displayName ?? model.name).service, preferences).catch(() => undefined)
+}
+
+async function changeService($: EngineInterface, service: string, fallback: string, owner: string) {
+  const { models, preferences } = await getChat($, 'cached')
+  // Chats from before this memory existed keep their choice as well.
+  await remember($, models, preferences)
+  const last = await lastChoice($, service).catch(() => undefined)
+  const known = last && models.some(row => row.name === last.model && serviceOf(row.displayName ?? row.name).service === service)
+  await change($, { ...(known ? { model: last.model, fullEffort: last.effort } : { model: fallback }), enabled: preferences.enabled }, owner)
 }
 
 async function change($: EngineInterface, patch: Partial<Preferences>, owner: string) {
@@ -239,6 +256,7 @@ export const register: Register = on => {
     const owner = state.owner
     return renderUI($, e, state, {
       setMode: value => change($, value === 'never' ? { enabled: false } : { enabled: true, mode: value }, owner),
+      setService: (service, fallback) => changeService($, service, fallback, owner),
       setModel: model => change($, { model, enabled: state.preferences.enabled }, owner),
       setEffort: effort => change($, { fullEffort: effort === 'default' ? undefined : effort as Thinking }, owner),
       setOpenMenu: async openMenu => {

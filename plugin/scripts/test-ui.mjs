@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -11,7 +11,7 @@ try {
   const dist = join(temp, 'hooks')
   const compiled = spawnSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'),
     '--ignoreConfig', '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'Bundler', '--skipLibCheck',
-    '--noCheck', '--jsx', 'react', '--jsxFactory', 'h', '--outDir', dist, 'hooks/ui.tsx'], { cwd: root, encoding: 'utf8' })
+    '--noCheck', '--jsx', 'react', '--jsxFactory', 'h', '--outDir', dist, 'hooks/register.tsx'], { cwd: root, encoding: 'utf8' })
   if (compiled.error) throw compiled.error
   if (compiled.status !== 0) throw new Error(compiled.stderr || compiled.stdout)
   await writeFile(join(temp, 'package.json'), '{"type":"module"}')
@@ -31,7 +31,7 @@ try {
     { name: 'only', displayName: 'Pool only · example-long', efforts: ['low'] },
   ]
   const calls = []
-  const actions = Object.fromEntries(['setMode', 'setModel', 'setEffort', 'setOpenMenu'].map(name => [name, async value => { calls.push([name, value]) }]))
+  const actions = Object.fromEntries(['setMode', 'setService', 'setModel', 'setEffort', 'setOpenMenu'].map(name => [name, async (...values) => { calls.push([name, ...values]) }]))
   const render = (preferences, extra = {}, surface = 'desktop', bodyColumns = 84) => renderUI($, { surface, component: 'AbovePrompt', props: { bodyColumns, maxRows: 20 } },
     { preferences, route: route(preferences), models, notice: '', endpoint: '', ...extra }, actions)
   const flat = node => typeof node === 'object' ? [node, ...node.children.flatMap(flat)] : []
@@ -66,7 +66,7 @@ try {
   await selects[0].props.onSelect('Pool only')
   await selects[1].props.onSelect('plain')
   await selects[2].props.onSelect('low')
-  assert.deepEqual(calls.splice(0), [['setModel', 'only'], ['setModel', 'plain'], ['setEffort', 'low']])
+  assert.deepEqual(calls.splice(0), [['setService', 'Pool only', 'only'], ['setModel', 'plain'], ['setEffort', 'low']])
   assert.deepEqual(['service', 'model', 'reasoning-effort'].map(key => button(draftAt(base), key).props.label), ['Codex with Pool', 'example-long', 'High'])
   assert.equal(button(draftAt(unset), 'model').props.label, 'Select a model')
   const wide = render(base, {}, 'desktop', 84), middle = render(base, {}, 'desktop', 54), narrow = render(base, {}, 'desktop', 30)
@@ -91,7 +91,7 @@ try {
   assert.deepEqual(await run(draftAt(unset), 'model'), [['setOpenMenu', { key: 'model' }]])
   assert.deepEqual(await run(open(base, 'model'), 'model'), [['setOpenMenu', null]])
   assert.deepEqual(await run(open(unset, 'model'), 'model-option-pool'), [['setOpenMenu', null], ['setModel', 'pool']])
-  assert.deepEqual(await run(open(base, 'service'), 'service-option-Pool only'), [['setOpenMenu', null], ['setModel', 'only']], 'a service change keeps the model name')
+  assert.deepEqual(await run(open(base, 'service'), 'service-option-Pool only'), [['setOpenMenu', null], ['setService', 'Pool only', 'only']], 'a service change keeps the model name')
   assert.deepEqual(await run(open(base, 'service'), 'service-option-Codex with Pool'), [['setOpenMenu', null]])
   assert.deepEqual(await run(open(base, 'reasoning-effort'), 'reasoning-effort-option-low'), [['setOpenMenu', null], ['setEffort', 'low']])
   for (const mode of ['never', 'subagent', 'full']) assert.deepEqual(await run(render(base), `mode-${mode}`), [['setMode', mode]])
@@ -112,4 +112,65 @@ try {
     await writeFile(process.env.ROUTER_UI_DUMP, JSON.stringify(rows))
   }
   console.log('Router bar layout tests passed')
+
+  const stub = join(temp, 'node_modules/claude-code')
+  await mkdir(stub, { recursive: true })
+  await writeFile(join(stub, 'package.json'), '{"type":"module","main":"index.js"}')
+  await writeFile(join(stub, 'index.js'), `const states = new Map()
+export const atom = (key, initial) => ({ key, initial })
+export const read = async (_, one) => states.get(one) ?? one.initial
+export const update = async (_, one, change) => { states.set(one, change(await read(_, one))) }
+`)
+  const { register } = await import(pathToFileURL(join(dist, 'register.js')).href)
+  const hooks = []
+  const on = (event, match, handler) => { hooks.push({ event, match: handler ? match : {}, handler: handler ?? match }); return { catch: () => {} } }
+  register(on)
+  const list = [
+    { id: 'kimi-pro', display_name: 'Kimi · kimi-k3.1-pro' }, { id: 'kimi-flash', display_name: 'Kimi · kimi-k3.2-flash' },
+    { id: 'astra', display_name: 'Codex with Pool · gpt-6.3-astra', reasoning_efforts: ['low', 'medium'] },
+    { id: 'sol', display_name: 'Codex with Pool · gpt-6.2-sol', reasoning_efforts: ['low', 'medium'] },
+  ]
+  const stored = new Map()
+  let session = 'one'
+  const host = { ui: { ...$.ui, invalidate: () => {} }, env: { get: async name => name === 'HOME' ? '/fixture' : undefined },
+    fs: { read: async () => JSON.stringify({ port: 17843, gateway_token: 'test', ollama: false }) },
+    store: { get: async key => stored.get(key), set: async (key, value) => { stored.set(key, structuredClone(value)) } },
+    session: { id: async () => session },
+    http: { fetch: async url => ({ ok: true, status: 200, headers: {}, text: url.endsWith('/health') ? 'OK' : JSON.stringify({ data: list }) }) } }
+  const fire = event => hooks.find(one => one.event === event).handler(host, {}, async () => ({}))
+  const bar = () => hooks.find(one => one.event === 'ui.render' && one.match.component === 'AbovePrompt')
+    .handler(host, { surface: 'desktop', component: 'AbovePrompt', props: { bodyColumns: 84, maxRows: 20 } }, async () => ({}))
+  const pick = async (key, value) => { await named(await bar(), 'Select').find(node => node.props.key === key).props.onSelect(value) }
+  const chosen = async () => named(await bar(), 'Select').map(node => node.props.value)
+  await fire('classic.SessionStart')
+  await pick('model', 'kimi-flash')
+  await pick('service', 'Codex with Pool')
+  assert.deepEqual(await chosen(), ['Codex with Pool', 'astra', 'default'], 'an unknown service starts with its first model')
+  await pick('model', 'sol')
+  await pick('reasoning-effort', 'medium')
+  await pick('service', 'Kimi')
+  assert.deepEqual(await chosen(), ['Kimi', 'kimi-flash', 'default'], 'Kimi returns with its last model')
+  await pick('service', 'Codex with Pool')
+  assert.deepEqual(await chosen(), ['Codex with Pool', 'sol', 'medium'], 'model and effort return together')
+  await pick('reasoning-effort', 'default')
+  await pick('service', 'Kimi')
+  await pick('service', 'Codex with Pool')
+  assert.deepEqual(await chosen(), ['Codex with Pool', 'sol', 'default'], 'the default effort is a choice too')
+  await pick('reasoning-effort', 'medium')
+  session = 'two'
+  await fire('classic.SessionStart')
+  await pick('model', 'kimi-pro')
+  await pick('service', 'Codex with Pool')
+  assert.deepEqual(await chosen(), ['Codex with Pool', 'sol', 'medium'], 'a new chat knows the last choice of a service')
+  await pick('service', 'Kimi')
+  list.splice(3, 1)
+  session = 'three'
+  await fire('classic.SessionStart')
+  await pick('model', 'kimi-flash')
+  await pick('service', 'Codex with Pool')
+  assert.deepEqual((await chosen())[1], 'astra', 'a removed model falls back')
+  for (const key of ['last-choice-v1:Kimi', 'last-choice-v1:Codex%20with%20Pool']) stored.set(key, { model: 7, effort: 'odd' })
+  await pick('service', 'Kimi')
+  assert.deepEqual((await chosen())[1], 'kimi-pro', 'a damaged entry is ignored')
+  console.log('Service memory tests passed')
 } finally { await rm(temp, { recursive: true, force: true }) }

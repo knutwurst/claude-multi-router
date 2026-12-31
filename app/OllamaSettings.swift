@@ -101,7 +101,7 @@ final class OllamaSettings: NSObject {
         updateChoice()
         running = state["running"] as? Bool == true
         managed = state["managed"] as? Bool == true
-        serverLabel.stringValue = !running ? "Ollama: stopped" : managed ? "Ollama: running in the background" : "Ollama: running, started outside the Router"
+        serverLabel.stringValue = !running ? "Ollama: stopped" : state["app"] as? Bool == true ? "Ollama: running in the Ollama app" : managed ? "Ollama: running in the background" : "Ollama: running, started outside the Router"
         serverButton.title = running ? "Stop" : "Start"
         autostart.state = state["autostart"] as? Bool == true ? .on : .off
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }

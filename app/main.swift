@@ -29,6 +29,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private var server: Process?
     private var checkingGateway = false
     private var currentMode = -1
+    private var installingPlugin = false
     private var profileRead = 0
     private var actionInProgress = false {
         didSet {
@@ -219,8 +220,8 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         usageView.onAccountAction = { [weak self] in self?.changeAccount($0) }
         usageView.onKeyAction = { [weak self] in self?.keyAction($0, label: $1) }
         usageView.onCardsChange = { [weak self] in self?.saveCards($0) }
-        usageView.onOllamaStart = { [weak self] in self?.startOllama() }
-        usageView.onPluginInstall = { [weak self] in self?.installPluginAction(nil) }
+        usageView.onOllamaAction = { [weak self] in self?.ollamaCardAction($0) }
+        usageView.onPluginInstall = { [weak self] in self?.installPlugin() }
         usageView.onResize = { [weak self] in self?.fitDashboard() }
 
         for (button, action) in [(cardsButton, #selector(cardsAction(_:))), (modelsButton, #selector(modelsAction(_:))), (refreshButton, #selector(refreshDashboard(_:))), (resetButton, #selector(resetUsage(_:))), (quitButton, #selector(quit(_:))), (closeButton, #selector(closeWindow(_:)))] {
@@ -394,20 +395,20 @@ final class RouterApp: NSObject, NSApplicationDelegate {
 
     @objc private func cardsAction(_ sender: NSButton) { usageView.showCardsMenu(sender) }
 
-    private func startOllama() {
-        usageView.showOllamaStart(starting: true)
-        runReadOnlyCommand("ollama", arguments: ["start"]) { [weak self] result in
+    private func ollamaCardAction(_ action: String) {
+        let starts = action == "start"
+        usageView.showOllama(busy: starts ? "Starting" : "Stopping")
+        runReadOnlyCommand("ollama", arguments: [action]) { [weak self] result in
             guard let self else { return }
-            if case .failure(let error) = result {
-                self.usageView.showOllamaStart(starting: false, error: self.conciseError(error.localizedDescription, fallback: "Ollama did not start."))
-                return
-            }
-            // A snapshot that is already loading can still say that Ollama is stopped.
+            var problem: String?
+            if case .failure(let error) = result { problem = self.conciseError(error.localizedDescription, fallback: starts ? "Ollama did not start." : "Ollama did not stop.") }
+            if let problem, !starts { self.setStatus("Ollama", detail: problem, failed: true) }
+            // A snapshot that is already loading can still contain the old state.
             self.cardsVersion += 1
             self.runReadOnlyCommand("stats") { [weak self] result in
                 guard let self else { return }
                 if case .success(let raw) = result { self.cardsVersion += 1; self.usageView.render(raw) }
-                self.usageView.showOllamaStart(starting: false)
+                self.usageView.showOllama(busy: nil, error: starts ? problem : nil)
             }
         }
     }
@@ -604,7 +605,17 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         dashboardStatus.stringValue = text
         dashboardStatus.textColor = failed ? Design.critical : .secondaryLabelColor
         dashboardStatus.toolTip = text.isEmpty ? nil : text
+        usageView.hidesPluginHint = installingPlugin || !text.isEmpty
+        if !failed, !text.isEmpty { clearStatus(text) }
         providerSettings.report(text, failed: failed)
+    }
+
+    /// Finished messages leave after a few seconds. Errors stay until the next action.
+    private func clearStatus(_ text: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self, self.dashboardStatus.stringValue == text else { return }
+            if self.actionInProgress { self.clearStatus(text) } else { self.setStatus("", detail: "") }
+        }
     }
 
     private func conciseError(_ output: String, fallback: String) -> String {
@@ -683,6 +694,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private var pluginDetail: String {
         switch usageView.pluginState {
         case "current": return "Version \(usageView.pluginVersion ?? "?") is installed and matches the app. It adds the /router command to Claude Code."
+        case "outdated" where usageView.pluginVersion == About.version: return "The installed files do not match this app. Install the plugin again."
         case "outdated": return "Version \(usageView.pluginVersion ?? "?") is installed, but app \(About.version) needs its own version. Install the plugin again."
         case "disabled": return "Installed, but turned off in Claude Code."
         case "missing": return "Not installed. It adds the /router command to Claude Code."
@@ -692,7 +704,32 @@ final class RouterApp: NSObject, NSApplicationDelegate {
 
     @objc private func installPluginAction(_ sender: Any?) {
         confirm("Install the Claude Code plugin?", action: "Install plugin", detail: "This adds the /router command to your Claude Code profile or updates it. Restart open sessions or run /reload-plugins afterwards.") { [weak self] in
-            self?.run("install-plugin", success: "Plugin installed. Run /reload-plugins in open sessions.")
+            self?.installPlugin()
+        }
+    }
+
+    private func installPlugin() {
+        guard !actionInProgress else { return }
+        actionInProgress = true
+        installingPlugin = true
+        setStatus("", detail: "")
+        runReadOnlyCommand("install-plugin") { [weak self] result in
+            guard let self else { return }
+            // A snapshot that is already loading still contains the old plugin.
+            self.cardsVersion += 1
+            self.runReadOnlyCommand("stats") { [weak self] stats in
+                guard let self else { return }
+                if case .success(let raw) = stats { self.cardsVersion += 1; self.usageView.render(raw) }
+                self.actionInProgress = false
+                self.installingPlugin = false
+                switch result {
+                case .success:
+                    self.setStatus("", detail: "")
+                    self.providerSettings.report("Plugin installed. Run /reload-plugins in open sessions.", failed: false)
+                case .failure(let error):
+                    self.setStatus("Plugin not installed", detail: self.conciseError(error.localizedDescription, fallback: "Unknown error"), failed: true)
+                }
+            }
         }
     }
 

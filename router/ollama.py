@@ -9,6 +9,8 @@ DEFAULT_KEEP=30
 MAX_KEEP=10080
 FOREVER=-1
 APP_BINARY='/Applications/Ollama.app/Contents/Resources/ollama'
+APP_ADDRESS='http://127.0.0.1:11434'
+APP_FOLDERS=('/Applications/Ollama.app','~/Applications/Ollama.app')
 LAUNCH_VARIABLES=('OLLAMA_MODELS','OLLAMA_CONTEXT_LENGTH','OLLAMA_KV_CACHE_DIR','OLLAMA_KV_CACHE_DISK_SIZE','OLLAMA_KV_CACHE_TYPE','OLLAMA_FLASH_ATTENTION','OLLAMA_NUM_PARALLEL','OLLAMA_MAX_LOADED_MODELS')
 
 
@@ -135,11 +137,45 @@ def managed_pid(state):
     if binary:return pid if found==binary+' serve' else None
     return pid if re.search(r'ollama serve$',found) else None
 
+def app_bundle():
+    # The app only knows its own settings, so custom paths or another address need the command line server.
+    if base_url()!=APP_ADDRESS or any(path_settings().get(x) for x in ('ollama_binary','ollama_models')):return None
+    return next((x for x in (Path(folder).expanduser() for folder in APP_FOLDERS) if (x/'Contents/MacOS/Ollama').is_file()),None)
+
+def app_pid():
+    if base_url()!=APP_ADDRESS:return None
+    names={str(Path(folder).expanduser()/'Contents/MacOS/Ollama') for folder in APP_FOLDERS}
+    for line in _output(['/bin/ps','-xo','pid=,comm=']).splitlines():
+        pid,_,command=line.strip().partition(' ')
+        if command.strip() in names:return int(pid)
+    return None
+
+def _started_app(state):
+    try:recorded=int((state/'ollama.app').read_text())
+    except (OSError,ValueError):return None
+    return recorded if recorded==app_pid() else None
+
+def _open_app(bundle):
+    _check_folder(server_env())
+    if subprocess.run(['/usr/bin/open','-g','-j',str(bundle)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30).returncode:
+        raise ValueError('macOS could not open the Ollama app.')
+
+def _quit_app(pid):
+    # A normal quit request only hides the Ollama app. On SIGTERM it shuts down its server and exits.
+    try:os.kill(pid,signal.SIGTERM)
+    except ProcessLookupError:pass
+
+def stops_on_quit(state,autostart):
+    return managed_pid(state) is not None or autostart and _started_app(state) is not None
+
+def _check_folder(env):
+    folder=env.get('OLLAMA_MODELS')
+    if folder and not Path(folder).is_dir():raise ValueError(f'The Ollama model folder {folder} is missing. Connect its drive and try again.')
+
 def _spawn(state):
     binary=binary_path()
     if not binary:raise ValueError('Ollama is not installed.')
-    env=server_env();folder=env.get('OLLAMA_MODELS')
-    if folder and not Path(folder).is_dir():raise ValueError(f'The Ollama model folder {folder} is missing. Connect its drive and try again.')
+    env=server_env();_check_folder(env)
     descriptor=os.open(state/'ollama.log',os.O_WRONLY|os.O_CREAT|os.O_TRUNC|getattr(os,'O_NOFOLLOW',0),0o600)
     try:process=subprocess.Popen([binary,'serve'],stdin=subprocess.DEVNULL,stdout=descriptor,stderr=descriptor,env=env,cwd=Path.home(),start_new_session=True)
     finally:os.close(descriptor)
@@ -154,7 +190,18 @@ def start(state,wait=20):
     with open(state/'ollama.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         if is_running():return
-        pid=managed_pid(state) or _spawn(state)
+        pid=managed_pid(state);bundle=None if pid else app_bundle()
+        if bundle:
+            opened=app_pid() is None;_open_app(bundle)
+        elif pid is None:pid=_spawn(state)
+    if bundle:
+        deadline=time.monotonic()+wait
+        while time.monotonic()<deadline:
+            if is_running():
+                if opened and (started:=app_pid()):(state/'ollama.app').write_text(str(started))
+                return
+            time.sleep(0.25)
+        raise ValueError('The Ollama app is still starting. If macOS asks for access to the drive with the models, allow it.')
     deadline=time.monotonic()+wait
     while time.monotonic()<deadline:
         _reap(pid)
@@ -174,3 +221,14 @@ def stop(state,wait=15):
             return True
         time.sleep(0.25)
     raise ValueError('Ollama did not stop.')
+
+def stop_app(state,wait=15,only_started=False):
+    pid=_started_app(state) if only_started else app_pid()
+    if pid is None:return False
+    _quit_app(pid);deadline=time.monotonic()+wait
+    while time.monotonic()<deadline:
+        if app_pid()!=pid and not is_running():
+            (state/'ollama.app').unlink(missing_ok=True)
+            return True
+        time.sleep(0.25)
+    raise ValueError('The Ollama app did not quit.')

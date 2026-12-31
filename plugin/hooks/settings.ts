@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import type { Mode, Preferences, SavedPreferences } from '../types'
+import type { Mode, Preferences, SavedPreferences, Thinking } from '../types'
 
 const modeDefaults: Record<Mode, string> = { subagent: '', full: '' }
 
@@ -23,13 +23,17 @@ function key(id: string) {
   return 'route:' + encodeURIComponent(id)
 }
 
+function validEffort(value: unknown): Thinking | undefined {
+  return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent', 'off', 'on'].includes(value as string) ? value as Thinking : undefined
+}
+
 function validate(value: unknown): SavedPreferences {
   const p = value as SavedPreferences
   if (!p || typeof p.enabled !== 'boolean' || !['full', 'subagent'].includes(p.mode) ||
       !(p.model === null && !p.enabled || typeof p.model === 'string' && p.model.trim())) {
     throw new Error('Invalid Router selection for this chat.')
   }
-  const effort = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent', 'off', 'on'].includes(p.fullEffort ?? '') ? p.fullEffort : undefined
+  const effort = validEffort(p.fullEffort)
   return {enabled: p.enabled, mode: p.mode, model: p.model, ...(effort ? { fullEffort: effort } : {})}
 }
 
@@ -46,4 +50,18 @@ export async function savePreferences($: EngineInterface, id: string, patch: Par
   const value = validate({ ...seed.preferences, ...patch })
   await $.store.set(key(id), value)
   return value
+}
+
+// The last model and effort of each service. All chats share it, so it only fills in a service change.
+const lastKey = (service: string) => 'last-choice-v1:' + encodeURIComponent(service)
+
+export async function rememberChoice($: EngineInterface, service: string, preferences: SavedPreferences) {
+  if (!service || !preferences.model) return
+  await $.store.set(lastKey(service), { model: preferences.model, ...(preferences.fullEffort ? { effort: preferences.fullEffort } : {}) })
+}
+
+export async function lastChoice($: EngineInterface, service: string): Promise<{ model: string; effort?: Thinking } | undefined> {
+  const saved = await $.store.get(lastKey(service)) as { model?: unknown; effort?: unknown } | undefined
+  if (!saved || typeof saved.model !== 'string' || !saved.model) return undefined
+  return { model: saved.model, effort: validEffort(saved.effort) }
 }

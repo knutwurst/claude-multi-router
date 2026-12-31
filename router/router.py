@@ -160,8 +160,11 @@ def quit_status():
         req=urllib.request.Request('http://127.0.0.1:%s/activity'%router_port(),headers={'Authorization':'Bearer '+config()['gateway_token']})
         with urllib.request.urlopen(req,timeout=2) as res:active=int(json.loads(res.read())['active'])
     except (OSError,ValueError,KeyError,TypeError):active=0
-    models=[x['name'] for x in ollama.status(0)['models'] if x['loaded']] if ollama.managed_pid(STATE) else []
+    models=[x['name'] for x in ollama.status(0)['models'] if x['loaded']] if ollama.stops_on_quit(STATE,config().get('ollama_autostart') is True) else []
     return {'active':active,'models':models}
+def ollama_owner():
+    app=ollama.app_pid() is not None
+    return {'app':app,'managed':app or ollama.managed_pid(STATE) is not None}
 def ollama_command(args):
     keep=ollama.keep_minutes(config().get('ollama_keep'))
     if len(args)==2 and args[0]=='keep':
@@ -170,9 +173,9 @@ def ollama_command(args):
     elif len(args)==2 and args[0]=='unload':ollama.unload(args[1],keep)
     elif args==['start']:ollama.start(STATE)
     elif args==['stop']:
-        if not ollama.stop(STATE) and ollama.is_running():raise ValueError('The Router did not start this Ollama. Quit it in the Ollama app.')
+        if not ollama.stop(STATE) and not ollama.stop_app(STATE) and ollama.is_running():raise ValueError('The Router did not start this Ollama. Stop it where you started it.')
     elif args==['quit']:
-        ollama.stop(STATE,4)
+        if not ollama.stop(STATE,4) and config().get('ollama_autostart') is True:ollama.stop_app(STATE,4,only_started=True)
         return {}
     elif args==['launch']:
         if config().get('ollama_autostart') is True:ollama.start(STATE)
@@ -180,7 +183,7 @@ def ollama_command(args):
         update_config(lambda c:c.update(ollama_autostart=args[1]=='on'))
         if args[1]=='on':ollama.start(STATE)
     elif args:raise ValueError('Usage: router.py ollama [start | stop | autostart on|off | keep MINUTES|forever | load MODEL | unload MODEL]')
-    return {**ollama.status(keep),'managed':ollama.managed_pid(STATE) is not None,'autostart':config().get('ollama_autostart') is True}
+    return {**ollama.status(keep),**ollama_owner(),'autostart':config().get('ollama_autostart') is True}
 def config():
     return _config_transaction()
 def update_config(change):
@@ -245,7 +248,7 @@ def record_ollama(data):
 def stats_data():
     c=config();data=usage_data();state=ollama.status(ollama.keep_minutes(c.get('ollama_keep')))
     if state['running'] and any(x['id']=='ollama' and x['visible'] for x in data['cards']):state['machine']=ollama.machine()
-    plugin=plugin_state()
+    state.update(ollama_owner());plugin=plugin_state()
     # Third-party mode works without the plugin, so a missing one needs no hint there.
     hint=plugin['state']=='outdated' or plugin['state']=='missing' and active_service()!='All models'
     return {**data,'plugin':{**plugin,'hint':hint},'ollama':{**state,'enabled':'ollama' not in visibility(c)['hidden_providers']}}

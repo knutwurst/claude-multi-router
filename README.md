@@ -41,7 +41,7 @@ The Router runs a small gateway on your Mac. Claude Code sends its requests ther
 - The menu bar popup shows tokens, errors, cache share and the 5-hour and 7-day limits.
 - You can add several Claude and Codex accounts and switch between them on the card.
 - If a service charges a long chat again instead of using its cache, the card turns red. After two misses in a row the Router stops the next request.
-- It starts Ollama in the background, loads models and frees their memory.
+- It starts and stops Ollama, loads models and frees their memory.
 - You choose which models show up in the list.
 - You pick the cards you want to see and drag them into your order.
 - Claude Desktop can use the same models in Third-party mode.
@@ -125,6 +125,10 @@ Click **Select models** in the app. Clear the checkbox of a service or a single 
 
 Keep at least one Third-party model enabled. **Ollama** controls the local Ollama models that the plugin adds. In Third-party mode, restart Claude Desktop to load the new list.
 
+## Switch between services
+
+The plugin remembers the last model and reasoning effort for each service. When you switch back to a service, in the same chat or a new one, you get that choice again.
+
 ## Keep the plugin up to date
 
 The app and the plugin carry the same version number. The Router compares the plugin in Claude Code with the one in the app. If they differ or the plugin is missing, a hint with a button appears above the cards. Click it to install the plugin again, then run `/reload-plugins` in open sessions. In Third-party mode, the hint for a missing plugin stays hidden, because that mode works without it.
@@ -139,7 +143,9 @@ Drag a card to move it, or right-click it and choose **Move back**, **Move forwa
 
 In Settings, open **Ollama** and choose **Manage models** to load a model before you need it, or to unload it and free its memory. **Keep loaded** sets how long a model stays in memory after an answer: 30 minutes by default, any time up to 7 days, or until you unload it. A new time also applies to models that are loaded now. Loading a model does not read a chat in advance, so the first message of a chat still takes its full time.
 
-The Router can run Ollama in the background, so you don't have to open the Ollama app. The app must stay installed, because it contains the `ollama` program. If Ollama is not running, its card shows **Not reachable** and a **Start Ollama** button. You can also click **Start** under **Manage models**, or check **Start and stop Ollama with the Router**. The Router uses the model folder and context length from your Ollama settings and accepts connections from this Mac only. If the model folder is on a drive that is not connected, the Router tries again every 30 seconds for about 10 minutes. It never stops an Ollama that you started yourself.
+The Router starts Ollama for you. If Ollama is not running, its card shows **Not reachable** and a **Start Ollama** button. The Router opens the Ollama app if it finds one in your Applications folder. Without the app, or with a custom executable, model folder or address, it runs `ollama serve` in the background. **Stop Ollama** on the card quits the app or ends that server.
+
+Check **Start and stop Ollama with the Router** under **Manage models** to do both without a click. When you quit the Router, it leaves an Ollama app that you opened yourself running. The Router uses the model folder from your Ollama settings. If that folder is on a drive that is not connected, the Router does not start Ollama. With the automatic start, it tries again every 30 seconds for about 10 minutes.
 
 ## Local settings
 

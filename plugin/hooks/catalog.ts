@@ -11,6 +11,11 @@ export function displayName(model: string): string {
   return model || 'Claude'
 }
 
+export function serviceOf(label: string) {
+  const split = label.lastIndexOf(' · ')
+  return split < 0 ? { service: 'Other', short: label } : { service: label.slice(0, split), short: label.slice(split + 3) }
+}
+
 export function canonicalModel(name: string): string { return name }
 
 export function tagModels(text: string, _cloud: boolean): RouterModel[] {

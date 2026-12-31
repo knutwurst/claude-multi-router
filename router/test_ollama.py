@@ -201,6 +201,71 @@ class ServerTests(unittest.TestCase):
         r.ollama_command(['quit'])
         self.assertIsNone(ollama.managed_pid(self.state))
 
+    def use_app(self):
+        """Replaces the Ollama app with the fake server, so no test touches the real app."""
+        app = {'pid': None}
+
+        def open_app(bundle):
+            ollama._check_folder(ollama.server_env())
+            app['pid'] = app['pid'] or ollama._spawn(self.state)
+            (self.state / 'ollama.pid').unlink()
+
+        def quit_app(pid):
+            os.kill(pid, 15)
+            os.waitpid(pid, 0)
+            app['pid'] = None
+
+        for item in (patch.object(ollama, 'app_bundle', return_value=Path('/fixture/Ollama.app')), patch.object(ollama, 'app_pid', side_effect=lambda: app['pid']),
+                     patch.object(ollama, '_open_app', side_effect=open_app), patch.object(ollama, '_quit_app', side_effect=quit_app)):
+            item.start()
+            self.addCleanup(item.stop)
+        self.addCleanup(lambda: app['pid'] and quit_app(app['pid']))
+        r.config()
+        return app
+
+    def test_app_is_preferred_and_can_be_stopped(self):
+        self.use_app()
+        state = r.ollama_command(['start'])
+        self.assertEqual((state['running'], state['app'], state['managed']), (True, True, True))
+        self.assertIsNone(ollama.managed_pid(self.state))
+        state = r.ollama_command(['stop'])
+        self.assertEqual((state['running'], state['app'], state['managed']), (False, False, False))
+
+    def test_quit_ends_only_an_app_the_router_started_with_autostart(self):
+        app = self.use_app()
+        r.ollama_command(['start'])
+        r.ollama_command(['quit'])
+        self.assertTrue(ollama.is_running())
+        r.ollama_command(['autostart', 'on'])
+        self.assertTrue(ollama.stops_on_quit(self.state, True))
+        r.ollama_command(['quit'])
+        self.assertFalse(ollama.is_running())
+        ollama._open_app(None)
+        while not ollama.is_running():
+            pass
+        r.ollama_command(['launch'])
+        r.ollama_command(['quit'])
+        self.assertIsNotNone(app['pid'])
+        self.assertTrue(ollama.is_running())
+
+    def test_missing_model_folder_does_not_open_the_app(self):
+        app = self.use_app()
+        self.save_app_settings(self.models / 'unplugged')
+        with self.assertRaisesRegex(ValueError, 'Connect its drive'):
+            r.ollama_command(['start'])
+        self.assertIsNone(app['pid'])
+
+    def test_app_is_skipped_without_bundle_or_with_custom_paths(self):
+        bundle = self.home / 'Ollama.app'
+        with patch.object(ollama, 'APP_FOLDERS', (str(bundle),)), patch.object(ollama, 'BASE', ollama.APP_ADDRESS):
+            self.assertIsNone(ollama.app_bundle())
+            (bundle / 'Contents/MacOS').mkdir(parents=True)
+            (bundle / 'Contents/MacOS/Ollama').touch()
+            self.assertEqual(ollama.app_bundle(), bundle)
+            for paths in ({'ollama_models': '/x'}, {'ollama_binary': '/x'}, {'ollama_endpoint': 'http://127.0.0.1:12345'}):
+                with self.subTest(paths=paths), patch.object(ollama, 'path_settings', return_value=paths):
+                    self.assertIsNone(ollama.app_bundle())
+
 
 if __name__ == '__main__':
     unittest.main()
