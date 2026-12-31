@@ -25,21 +25,23 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
             self.id = id; self.label = label; self.kind = kind
         }
     }
-    private let categories = ["General", "Codex", "Claude Code", "Codex Pool", "DeepSeek", "Ollama"]
-    private let symbols = ["gearshape", "chevron.left.forwardslash.chevron.right", "sparkles", "person.2", "water.waves", "laptopcomputer"]
+    private let categories = ["General", "Codex", "Claude Code", "Codex Pool", "DeepSeek", "Ollama", "About"]
+    private let symbols = ["gearshape", "chevron.left.forwardslash.chevron.right", "sparkles", "person.2", "water.waves", "laptopcomputer", "info.circle"]
     private let fields: [[Field]] = [[],
         [.init("codex_binary", "Executable", .file), .init("codex_home", "Default profile", .directory), .init("codex_temp_dir", "Temporary workspace root", .directory)],
         [.init("claude_binary", "Executable", .file), .init("claude_config_dir", "Default profile", .directory), .init("claude_temp_dir", "Temporary workspace root", .directory)],
         [.init("pool_binary", "Executable", .file), .init("pool_root", "Pool data folder", .directory), .init("pool_temp_dir", "Temporary workspace root", .directory)],
         [.init("deepseek_endpoint", "HTTPS API address", .address)],
-        [.init("ollama_binary", "Executable", .file), .init("ollama_models", "Model folder", .directory), .init("ollama_endpoint", "Local API address", .address)]]
+        [.init("ollama_binary", "Executable", .file), .init("ollama_models", "Model folder", .directory), .init("ollama_endpoint", "Local API address", .address)],
+        []]
     private let notes = [
         "Manage the app and its Claude Code integration.",
         "Other accounts keep their own profiles. The Router creates an isolated folder for each workspace.",
         "Other accounts keep their own profiles. The Router creates an isolated folder for each workspace.",
         "The Router reads pool.json from the data folder. Start on main must stay off.",
         "DeepSeek uses an API, not a local program. Requests go to the saved address. Use a separate key for a custom address.",
-        "The executable and model folder apply when the Router starts Ollama. Stop managed Ollama before changing these settings."]
+        "The executable and model folder apply when the Router starts Ollama. Stop managed Ollama before changing these settings.",
+        "Use Codex, DeepSeek, Ollama and Claude models in Claude Code and Claude Desktop."]
     private var window: NSWindow?
     private let spinner = Design.spinner()
     private let body = NSStackView()
@@ -207,6 +209,21 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
 
     private var actions: [Action] { page == 0 ? general : providers[page, default: []] }
 
+    private func renderAbout() {
+        let links = NSStackView(views: [About.link("github.com/knutwurst/claude-multi-router", to: About.repository), About.link("License", to: About.license), About.link("Additional terms", to: About.notice), NSView()])
+        links.spacing = 14
+        row(card([
+            Design.label("Claude Multi Router \(About.version) · \(About.copyright)", size: 13, weight: .semibold),
+            detail("The app comes with no warranty. You may share and change it under the GNU General Public License v3 or later. The Claude Code plugin is under the MIT License and includes code from Ollama for Claude Code."),
+            links,
+        ], spacing: 8))
+        row(card([
+            Design.label("If you like what I do, you can buy me a coffee.", size: 13, weight: .medium),
+            detail(About.donationNote),
+            About.coffeeButton("Support me on Ko-fi"),
+        ], spacing: 8))
+    }
+
     private func render() {
         for view in body.arrangedSubviews { body.removeArrangedSubview(view); view.removeFromSuperview() }
         inputs.removeAll(); automaticButtons.removeAll(); visibleFields.removeAll()
@@ -259,6 +276,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
                 row(card(views, spacing: 10))
             }
         }
+        if page == categories.count - 1 { renderAbout() }
         if page == 0, let snapshot { row(detail("Router data: " + snapshot.state, path: true)) }
         window?.recalculateKeyViewLoop()
     }
@@ -340,10 +358,18 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
             window?.toolbar?.selectedItemIdentifier = .init(categories[page])
             return
         }
+        show("")
+        select(index)
+    }
+
+    /// Also works while the paths load, because the About page does not need them.
+    func showAbout() { select(categories.count - 1) }
+
+    private func select(_ index: Int) {
         capture(); page = index
         window?.title = categories[index]
-        window?.toolbar?.selectedItemIdentifier = sender.itemIdentifier
-        show(""); render(); updateState()
+        window?.toolbar?.selectedItemIdentifier = .init(categories[index])
+        render(); updateState()
     }
 
     @objc private func save() {

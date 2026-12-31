@@ -248,6 +248,6 @@ If you like what I do, you can buy me a coffee*:
 
 ## License
 
-GNU General Public License v3.0 or later, see [LICENSE](LICENSE). The plugin in `plugin/` is under the [MIT License](plugin/LICENSE).
+GNU General Public License v3.0 or later, see [LICENSE](LICENSE). Additional terms under section 7 of the GPL apply, see [NOTICE](NOTICE). Forks are welcome, but they have to keep my copyright notices and the attribution on the About page, and say that they are a modified version of Claude Multi Router. The plugin in `plugin/` is under the [MIT License](plugin/LICENSE).
 
 Copyright © 2026 Knutwurst.

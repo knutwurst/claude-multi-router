@@ -30,6 +30,7 @@ cat > "$staged_bundle/Contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>$version</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Knutwurst</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSUIElement</key><true/>
@@ -37,7 +38,7 @@ cat > "$staged_bundle/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 cp router/router.py router/sessions.py router/cache_guard.py router/ollama.py router/provider_paths.py "$staged_bundle/Contents/Resources/"
-cp LICENSE "$staged_bundle/Contents/Resources/"
+cp LICENSE NOTICE "$staged_bundle/Contents/Resources/"
 mkdir "$staged_bundle/Contents/Resources/plugin"
 (cd plugin && cp -R .claude-plugin hooks types assets README.md LICENSE "$staged_bundle/Contents/Resources/plugin/")
 rm -rf "$staged_bundle/Contents/Resources/plugin/.claude-plugin/types"

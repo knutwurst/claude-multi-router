@@ -179,7 +179,10 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         gatewayLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let gateway = NSStackView(views: [gatewayDot, gatewayLabel])
         gateway.spacing = 8
-        let identity = NSStackView(views: [title, gateway])
+        let name = NSStackView(views: [title, About.link("by Knutwurst", to: About.repository)])
+        name.alignment = .firstBaseline
+        name.spacing = 8
+        let identity = NSStackView(views: [name, gateway])
         identity.orientation = .vertical
         identity.alignment = .leading
         identity.spacing = 3
@@ -228,7 +231,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         dashboardStatus.textColor = .secondaryLabelColor
         dashboardStatus.lineBreakMode = .byTruncatingTail
         dashboardStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let footer = NSStackView(views: [modelsButton, refreshButton, resetButton, NSView(), quitButton, closeButton])
+        let footer = NSStackView(views: [modelsButton, refreshButton, resetButton, NSView(), About.coffeeButton(), quitButton, closeButton])
         footer.alignment = .centerY
         // Messages share the "Usage since" line, where long errors have room.
         let status = NSStackView(views: [activitySpinner, dashboardStatus])
@@ -272,6 +275,9 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         main.addItem(appMenuItem)
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About Claude Multi Router", action: #selector(aboutAction(_:)), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Buy me a coffee", action: #selector(donateAction(_:)), keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings", action: #selector(settingsAction(_:)), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Close Window", action: #selector(closeWindow(_:)), keyEquivalent: "w").target = self
@@ -351,6 +357,9 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             menu.addItem(withTitle: "Open Claude Multi Router", action: #selector(showDashboard(_:)), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Open in a separate window", action: #selector(showWindow(_:)), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Settings", action: #selector(settingsAction(_:)), keyEquivalent: ",").target = self
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "About Claude Multi Router", action: #selector(aboutAction(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Buy me a coffee", action: #selector(donateAction(_:)), keyEquivalent: "").target = self
             menu.addItem(.separator())
             menu.addItem(withTitle: "Quit Router", action: #selector(quit(_:)), keyEquivalent: "q").target = self
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
@@ -636,6 +645,13 @@ final class RouterApp: NSObject, NSApplicationDelegate {
                 }
             } catch { DispatchQueue.main.async { completion(.failure(error)) } }
         }
+    }
+
+    @objc private func donateAction(_ sender: Any?) { LinkButton.open(About.donation) }
+
+    @objc private func aboutAction(_ sender: Any?) {
+        settingsAction(sender)
+        providerSettings.showAbout()
     }
 
     @objc private func settingsAction(_ sender: Any?) {

@@ -1,0 +1,36 @@
+Claude Multi Router
+Copyright (C) 2026 Knutwurst
+https://github.com/knutwurst/claude-multi-router
+
+Claude Multi Router is free software under the GNU General Public License version 3
+or, at your option, any later version. See LICENSE.
+
+The Claude Code plugin in plugin/ is a separate work under the MIT
+License, see plugin/LICENSE. The terms below do not apply to it.
+
+
+Additional terms under section 7 of the GNU GPL
+
+These terms apply to all material in Claude Multi Router written by Knutwurst, as
+permitted by sections 7(b) and 7(c) of the GPL.
+
+1. Author attribution (section 7(b)). Every copy and every modified
+   version of Claude Multi Router, in source or object form, must:
+
+   a) keep this NOTICE file and all copyright notices, and
+
+   b) show the attribution
+
+          Claude Multi Router · Copyright © 2026 Knutwurst
+          https://github.com/knutwurst/claude-multi-router
+
+      in its Appropriate Legal Notices. In Claude Multi Router these are
+      the About page in Settings.
+
+   A modified version may add its own name, authors and copyright lines
+   next to this attribution.
+
+2. Marking of modified versions (section 7(c)). A modified version must
+   not present itself as the original Claude Multi Router or present its changes as
+   the work of Knutwurst. Its README and its Appropriate Legal Notices
+   must say that it is a modified version of Claude Multi Router and since when.
