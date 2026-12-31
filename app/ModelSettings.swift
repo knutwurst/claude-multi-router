@@ -52,15 +52,15 @@ final class ModelSettings: NSObject {
         document.addSubview(list)
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
+        scroll.borderType = .lineBorder
         scroll.documentView = document
-        let title = NSTextField(labelWithString: "Models in the list")
+        let title = NSTextField(labelWithString: "Select models")
         title.font = .systemFont(ofSize: 16, weight: .semibold)
         let detail = NSTextField(wrappingLabelWithString: "Unchecked services and models disappear from the plugin and from Third-party mode. Chats that still use them stop with an error until you choose another model.")
-        detail.font = .systemFont(ofSize: 11)
+        detail.font = .systemFont(ofSize: 12)
         detail.textColor = .secondaryLabelColor
-        message.font = .systemFont(ofSize: 11)
-        message.textColor = .systemRed
+        message.font = .systemFont(ofSize: 12)
+        message.textColor = Design.critical
         cancelButton.target = self
         cancelButton.action = #selector(cancel(_:))
         cancelButton.keyEquivalent = "\u{1b}"
@@ -75,7 +75,7 @@ final class ModelSettings: NSObject {
         root.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 16, right: 20)
         root.translatesAutoresizingMaskIntoConstraints = false
         let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
-        panel.title = "Models"
+        panel.title = "Select models"
         panel.isReleasedWhenClosed = false
         let content = NSView()
         content.addSubview(root)
@@ -117,7 +117,7 @@ final class ModelSettings: NSObject {
     }
 
     private func setBusy(_ busy: Bool) {
-        saveButton.title = busy ? "Saving…" : "Save"
+        saveButton.title = busy ? "Saving" : "Save"
         saveButton.isEnabled = !busy
         cancelButton.isEnabled = !busy
         entries.forEach { $0.button.isEnabled = !busy }

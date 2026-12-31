@@ -112,7 +112,7 @@ def system_parts(system):
 
 class Server:
     def __init__(self,command,env):
-        self.folder=tempfile.TemporaryDirectory(prefix='claude-router-codex-')
+        self.folder=tempfile.TemporaryDirectory(prefix='claude-router-codex-',dir=env.get('TMPDIR'))
         self.lock=threading.Lock();self.pending={};self.turns={};self.next_id=0;self.dead=False
         try:self.process=subprocess.Popen([*command,'app-server'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,cwd=self.folder.name)
         except OSError as error:
@@ -232,7 +232,7 @@ class Thread:
 class ClaudeThread:
     def __init__(self,command,env,key,usage_reader):
         self.key=key;self.seen=[];self.reply=None;self.system=None;self.tools=None;self.used=time.monotonic();self.server=self;self.dead=False
-        self.usage_reader=usage_reader;self.lines=queue.Queue();self.folder=tempfile.TemporaryDirectory(prefix='claude-router-claude-')
+        self.usage_reader=usage_reader;self.lines=queue.Queue();self.folder=tempfile.TemporaryDirectory(prefix='claude-router-claude-',dir=env.get('TMPDIR'))
         try:self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,cwd=self.folder.name)
         except OSError as error:
             self.folder.cleanup();raise SessionUnavailable('Claude Code did not start.') from error

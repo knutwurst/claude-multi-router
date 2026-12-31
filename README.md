@@ -32,7 +32,7 @@ Keep at least one Third-party model enabled. **Ollama** controls the local Ollam
 
 ## Load local models
 
-Open **Local models (Ollama)…** in the gear menu to load a model before you need it, or to unload it and free its memory. **Keep loaded** sets how long a model stays in memory after an answer: 30 minutes by default, any time up to 7 days, or until you unload it. A new time also applies to models that are loaded now. Loading a model does not read a chat in advance, so the first message of a chat still takes its full time.
+In Settings, open **Ollama** and choose **Manage models** to load a model before you need it, or to unload it and free its memory. **Keep loaded** sets how long a model stays in memory after an answer: 30 minutes by default, any time up to 7 days, or until you unload it. A new time also applies to models that are loaded now. Loading a model does not read a chat in advance, so the first message of a chat still takes its full time.
 
 The Router can run Ollama in the background, so you don't have to open the Ollama app. The app must stay installed, because it contains the `ollama` program. Click **Start** in the same window, or check **Start and stop Ollama with the Router**. The Router uses the model folder and context length from your Ollama settings and accepts connections from this Mac only. If the model folder is on a drive that is not connected, the Router tries again every 30 seconds for about 10 minutes. It never stops an Ollama that you started yourself.
 
@@ -62,7 +62,7 @@ The script stores the certificate in your login keychain. It is valid on your Ma
 
 The script runs the router tests, builds the app and signs it ad hoc. Keep Python installed, because the app starts the gateway with it.
 
-Open the gear menu to save a DeepSeek key, start the app at login or show a Dock icon. Choose **Install Claude Code plugin…** to add or update the plugin, then run `/reload-plugins` in open sessions. The [plugin guide](plugin/README.md) lists the commands.
+Open Settings to save a DeepSeek key, start the app at login or show a Dock icon. In **General**, choose **Install plugin** to add or update the plugin, then run `/reload-plugins` in open sessions. The [plugin guide](plugin/README.md) lists the commands.
 
 ## Local settings
 
@@ -89,6 +89,26 @@ If you run Claude with custom profile folders, create `local.json` and restart t
 
 By default, the app uses Claude Desktop's folders in `~/Library/Application Support` and the Claude Code profile in `~/.claude`. You can move the whole data folder with the `CLAUDE_MULTI_ROUTER_HOME` environment variable.
 
+## Router Settings
+
+Open Settings from the gear or press Command-comma. Each provider page shows the current path or address. Enter an override or choose a file or folder, then select **Save changes**. Choose **Use automatic** to clear an override. Separate Codex and Claude Code accounts keep their own profiles. The Router creates isolated temporary working folders under the selected root.
+
+DeepSeek uses an HTTPS API. Save a separate key after selecting a custom address. Use a loopback address for Ollama. Stop Router-managed Ollama before changing its executable, model folder or address. If you installed an earlier version of the Claude Code plugin, install the bundled update from General and run `/reload-plugins` before using a custom Ollama address in Claude Code.
+
+In the main window, **Reset usage totals** starts a new counting period. It keeps recent request history and provider limits. Account changes and provider limit resets do not reset these totals.
+
+## Workflow rules for external models
+
+To share rules with Codex, DeepSeek and Codex Pool workers, set `external_rules_file` in the Router's `local.json` to the absolute path of your `CLAUDE.md`. Add one pair of markers on their own lines:
+
+```markdown
+<!-- router:external-rules -->
+Work on the default branch. Create a branch or worktree only when I ask.
+<!-- /router:external-rules -->
+```
+
+The Router reads the marked section for each matching request. A missing file or an invalid marker pair adds no rules. Put only text you want those providers to receive inside the markers. This setting does not remove anything Claude Code already sends as request context. Claude Code still applies its local tool permissions.
+
 ## Usage and privacy
 
 The dashboard counts requests, errors and tokens per service. "Unconfirmed" means that the reply contained no model ID. Limits come from the last CLI response and can be out of date. The app stores metadata for the last 100 requests and no chat text.
@@ -101,7 +121,7 @@ The Router keeps Codex chats open in memory and sends only the new messages, so 
 
 The Router checks each follow-up request that arrives within five minutes. If a service charges the earlier chat again, its card turns red and counts the miss. After two misses in a row of 20,000 tokens or more, the Router stops the next request with an error. Send the message again to continue anyway. Ollama runs on your Mac without token costs, so the Router does not check it.
 
-The Claude and Codex cards show the 5-hour and 7-day limits and refresh them every minute while the window is open. The menu on each card picks the account the Router uses. "Add account…" opens the sign-in page in your browser and stores that login in its own folder, so your existing Claude Code and Codex logins stay as they are. To use a second ChatGPT workspace, add an account and choose the workspace during sign-in.
+The Claude and Codex cards show the 5-hour and 7-day limits and refresh them every minute while the window is open. The menu on each card picks the account the Router uses. "Add account" opens the sign-in page in your browser and stores that login in its own folder, so your existing Claude Code and Codex logins stay as they are. To use a second ChatGPT workspace, add an account and choose the workspace during sign-in.
 
 "Pool only" skips the main account and sends the whole request through `codex-pool`. The app lists the Luna models here, because free ChatGPT accounts in the pool reject the larger ones.
 

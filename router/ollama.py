@@ -2,6 +2,7 @@ import fcntl,json,os,re,shutil,signal,sqlite3,subprocess,time,urllib.error,urlli
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from provider_paths import origin
 
 BASE='http://127.0.0.1:11434'
 DEFAULT_KEEP=30
@@ -10,6 +11,18 @@ FOREVER=-1
 APP_BINARY='/Applications/Ollama.app/Contents/Resources/ollama'
 LAUNCH_VARIABLES=('OLLAMA_MODELS','OLLAMA_CONTEXT_LENGTH','OLLAMA_KV_CACHE_DIR','OLLAMA_KV_CACHE_DISK_SIZE','OLLAMA_KV_CACHE_TYPE','OLLAMA_FLASH_ATTENTION','OLLAMA_NUM_PARALLEL','OLLAMA_MAX_LOADED_MODELS')
 
+
+path_settings=dict
+
+def base_url():
+    value=path_settings().get('ollama_endpoint')
+    return origin(value,local=True) if value else BASE
+
+def binary_path():
+    override=path_settings().get('ollama_binary')
+    if override and not (Path(override).is_file() and os.access(override,os.X_OK)):
+        raise ValueError('ollama_binary: The configured executable is unavailable.')
+    return override or shutil.which('ollama') or (APP_BINARY if os.access(APP_BINARY,os.X_OK) else None)
 
 def keep_minutes(value):
     return value if type(value) is int and (value==FOREVER or 1<=value<=MAX_KEEP) else DEFAULT_KEEP
@@ -23,7 +36,7 @@ def keep_alive(minutes):
     return FOREVER if minutes==FOREVER else f'{minutes}m'
 
 def _call(path,data=None,timeout=5):
-    request=urllib.request.Request(BASE+path,None if data is None else json.dumps(data).encode(),{'Content-Type':'application/json'})
+    request=urllib.request.Request(base_url()+path,None if data is None else json.dumps(data).encode(),{'Content-Type':'application/json'})
     try:
         with urllib.request.urlopen(request,timeout=timeout) as response:return json.loads(response.read())
     except urllib.error.HTTPError as error:
@@ -92,7 +105,8 @@ def server_env():
     for name in LAUNCH_VARIABLES:
         value=app.get(name) or env.get(name) or _launch_value(name)
         if value:env[name]=value
-    env['OLLAMA_HOST']=BASE[len('http://'):]
+    if models:=path_settings().get('ollama_models'):env['OLLAMA_MODELS']=models
+    env['OLLAMA_HOST']=base_url()[len('http://'):]
     return env
 
 def is_running():
@@ -101,21 +115,24 @@ def is_running():
     return True
 
 def managed_pid(state):
-    try:pid=int((state/'ollama.pid').read_text())
-    except (OSError,ValueError):return None
+    try:
+        record=(state/'ollama.pid').read_text().splitlines();pid=int(record[0])
+        binary=record[1] if len(record)>1 else None
+    except (OSError,ValueError,IndexError):return None
     if pid<=1:return None
     found=subprocess.run(['/bin/ps','-p',str(pid),'-o','command='],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL).stdout.decode().strip()
+    if binary:return pid if found==binary+' serve' else None
     return pid if re.search(r'ollama serve$',found) else None
 
 def _spawn(state):
-    binary=shutil.which('ollama') or (APP_BINARY if os.access(APP_BINARY,os.X_OK) else None)
+    binary=binary_path()
     if not binary:raise ValueError('Ollama is not installed.')
     env=server_env();folder=env.get('OLLAMA_MODELS')
     if folder and not Path(folder).is_dir():raise ValueError(f'The Ollama model folder {folder} is missing. Connect its drive and try again.')
     descriptor=os.open(state/'ollama.log',os.O_WRONLY|os.O_CREAT|os.O_TRUNC|getattr(os,'O_NOFOLLOW',0),0o600)
     try:process=subprocess.Popen([binary,'serve'],stdin=subprocess.DEVNULL,stdout=descriptor,stderr=descriptor,env=env,cwd=Path.home(),start_new_session=True)
     finally:os.close(descriptor)
-    staged=state/'ollama.pid.new';staged.write_text(str(process.pid));staged.replace(state/'ollama.pid')
+    staged=state/'ollama.pid.new';staged.write_text(str(process.pid)+(chr(10)+binary if path_settings().get('ollama_binary') else ''));staged.replace(state/'ollama.pid')
     return process.pid
 
 def _reap(pid):

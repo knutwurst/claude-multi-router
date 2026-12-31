@@ -15,11 +15,12 @@ final class OllamaSettings: NSObject {
     private var loaded: [Bool] = []
     private var managed = false
     private var running = false
-    private let serverLabel = NSTextField(labelWithString: "Ollama: checking…")
+    private let serverLabel = NSTextField(labelWithString: "Ollama: checking")
     private let serverButton = NSButton(title: "Start", target: nil, action: nil)
     private let autostart = NSButton(checkboxWithTitle: "Start and stop Ollama with the Router", target: nil, action: nil)
     private let rows = NSStackView()
     private let choice = NSPopUpButton()
+    private let spinner = Design.spinner()
     private let message = NSTextField(wrappingLabelWithString: "")
     private let refreshButton = NSButton(title: "Refresh", target: nil, action: nil)
     private let closeButton = NSButton(title: "Close", target: nil, action: nil)
@@ -34,14 +35,14 @@ final class OllamaSettings: NSObject {
         panel.contentView = makeContent()
         sheet = panel
         window.beginSheet(panel)
-        run([], note: "Loading…")
+        run([], note: "Loading")
     }
 
     func makeContent() -> NSView {
-        let title = NSTextField(labelWithString: "Local models (Ollama)")
+        let title = NSTextField(labelWithString: "Local models")
         title.font = .systemFont(ofSize: 16, weight: .semibold)
         let detail = NSTextField(wrappingLabelWithString: "A loaded model answers sooner and keeps its cache, but occupies memory. The time starts again after each answer.")
-        detail.font = .systemFont(ofSize: 11)
+        detail.font = .systemFont(ofSize: 12)
         detail.textColor = .secondaryLabelColor
         choice.target = self
         choice.action = #selector(keepSelected(_:))
@@ -54,17 +55,24 @@ final class OllamaSettings: NSObject {
         rows.orientation = .vertical
         rows.alignment = .leading
         rows.spacing = 10
-        message.font = .systemFont(ofSize: 11)
+        message.font = .systemFont(ofSize: 12)
         message.textColor = .secondaryLabelColor
         refreshButton.target = self
         refreshButton.action = #selector(refresh(_:))
         closeButton.target = self
         closeButton.action = #selector(close(_:))
         closeButton.keyEquivalent = "\u{1b}"
-        let buttons = NSStackView(views: [refreshButton, NSView(), closeButton])
-        let filler = NSView()
-        filler.setContentHuggingPriority(.init(1), for: .vertical)
-        let root = NSStackView(views: [title, detail, serverRow, autostart, keepRow, rows, filler, message, buttons])
+        let buttons = NSStackView(views: [refreshButton, spinner, NSView(), closeButton])
+        // Long model lists scroll, so the buttons always stay on screen.
+        let document = FlippedView()
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .lineBorder
+        for view in [document, rows] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false }
+        rows.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        document.addSubview(rows)
+        scroll.documentView = document
+        let root = NSStackView(views: [title, detail, serverRow, autostart, keepRow, scroll, message, buttons])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 12
@@ -76,7 +84,10 @@ final class OllamaSettings: NSObject {
             root.leadingAnchor.constraint(equalTo: content.leadingAnchor), root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             content.widthAnchor.constraint(equalToConstant: 460), content.heightAnchor.constraint(greaterThanOrEqualToConstant: 380),
-            detail.widthAnchor.constraint(equalToConstant: 420), rows.widthAnchor.constraint(equalToConstant: 420), serverRow.widthAnchor.constraint(equalToConstant: 420),
+            detail.widthAnchor.constraint(equalToConstant: 420), scroll.widthAnchor.constraint(equalToConstant: 420), scroll.heightAnchor.constraint(equalToConstant: 210),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor), document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor), document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            rows.topAnchor.constraint(equalTo: document.topAnchor), rows.bottomAnchor.constraint(equalTo: document.bottomAnchor), rows.leadingAnchor.constraint(equalTo: document.leadingAnchor), rows.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            serverRow.widthAnchor.constraint(equalToConstant: 420),
             message.widthAnchor.constraint(equalToConstant: 420), buttons.widthAnchor.constraint(equalToConstant: 420)
         ])
         updateChoice()
@@ -100,28 +111,29 @@ final class OllamaSettings: NSObject {
             guard let name = model["name"] as? String else { continue }
             let active = model["loaded"] as? Bool == true
             let size = String(format: "%.1f GB", (model["size"] as? Double ?? 0) / 1e9)
-            var status = active ? "Loaded · \(size) of memory" : "Not loaded · \(size) on disk"
+            var status = active ? "Loaded, \(size) of memory" : "Not loaded, \(size) on disk"
             if active {
                 if let until = model["until"] as? Double {
-                    status += " · until " + DateFormatter.localizedString(from: Date(timeIntervalSince1970: until), dateStyle: .none, timeStyle: .short)
-                } else { status += " · until you unload it" }
+                    status += ", until " + DateFormatter.localizedString(from: Date(timeIntervalSince1970: until), dateStyle: .none, timeStyle: .short)
+                } else { status += ", until you unload it" }
             }
             let label = NSTextField(labelWithString: name)
             label.lineBreakMode = .byTruncatingMiddle
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let info = NSTextField(labelWithString: status)
             info.font = .systemFont(ofSize: 11)
-            info.textColor = active ? .systemGreen : .secondaryLabelColor
+            info.textColor = active ? .labelColor : .secondaryLabelColor
             let text = NSStackView(views: [label, info])
             text.orientation = .vertical
             text.alignment = .leading
             text.spacing = 2
             let button = NSButton(title: active ? "Unload" : "Load", target: self, action: #selector(toggle(_:)))
             button.tag = names.count
+            button.setAccessibilityLabel((active ? "Unload " : "Load ") + name)
             button.setContentHuggingPriority(.required, for: .horizontal)
             let row = NSStackView(views: [text, NSView(), button])
             rows.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalToConstant: 420).isActive = true
+            row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -24).isActive = true
             names.append(name)
             loaded.append(active)
         }
@@ -140,7 +152,7 @@ final class OllamaSettings: NSObject {
             if value == keep { choice.select(choice.lastItem) }
         }
         choice.menu?.addItem(.separator())
-        choice.addItem(withTitle: "Custom…")
+        choice.addItem(withTitle: "Custom")
     }
 
     private func run(_ arguments: [String], note: String) {
@@ -157,12 +169,14 @@ final class OllamaSettings: NSObject {
             case .failure(let error):
                 self.updateChoice()
                 self.message.stringValue = error.localizedDescription
+                self.message.textColor = Design.critical
             }
         }
     }
 
     private func setBusy(_ value: Bool) {
         busy = value
+        if value { spinner.startAnimation(nil); message.textColor = .secondaryLabelColor } else { spinner.stopAnimation(nil) }
         choice.isEnabled = !value
         refreshButton.isEnabled = !value
         autostart.isEnabled = !value
@@ -173,12 +187,12 @@ final class OllamaSettings: NSObject {
     @objc private func toggle(_ sender: NSButton) {
         guard names.indices.contains(sender.tag) else { return }
         let name = names[sender.tag], active = loaded[sender.tag]
-        run([active ? "unload" : "load", name], note: active ? "Unloading \(name)…" : "Loading \(name)… This can take a minute.")
+        run([active ? "unload" : "load", name], note: active ? "Unloading \(name)" : "Loading \(name). This can take a minute.")
     }
 
     @objc private func keepSelected(_ sender: Any?) {
         if let value = choice.selectedItem?.representedObject as? String {
-            if value != keep { run(["keep", value], note: "Saving…") }
+            if value != keep { run(["keep", value], note: "Saving") }
             return
         }
         updateChoice()
@@ -193,19 +207,19 @@ final class OllamaSettings: NSObject {
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
         alert.beginSheetModal(for: sheet) { [weak self] response in
-            if response == .alertFirstButtonReturn { self?.run(["keep", field.stringValue.trimmingCharacters(in: .whitespaces)], note: "Saving…") }
+            if response == .alertFirstButtonReturn { self?.run(["keep", field.stringValue.trimmingCharacters(in: .whitespaces)], note: "Saving") }
         }
     }
 
     @objc private func toggleServer(_ sender: Any?) {
-        run([running ? "stop" : "start"], note: running ? "Stopping Ollama…" : "Starting Ollama…")
+        run([running ? "stop" : "start"], note: running ? "Stopping Ollama" : "Starting Ollama")
     }
 
     @objc private func autostartChanged(_ sender: Any?) {
-        run(["autostart", autostart.state == .on ? "on" : "off"], note: "Saving…")
+        run(["autostart", autostart.state == .on ? "on" : "off"], note: "Saving")
     }
 
-    @objc private func refresh(_ sender: Any?) { run([], note: "Loading…") }
+    @objc private func refresh(_ sender: Any?) { run([], note: "Loading") }
 
     @objc private func close(_ sender: Any?) {
         if let sheet { parent?.endSheet(sheet); sheet.orderOut(nil) }

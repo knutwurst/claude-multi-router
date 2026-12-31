@@ -46,6 +46,16 @@ const engine = { env: { get: async name => name === 'HOME' ? '/fixture' : undefi
 const connection = await adapter.getConnection(engine, base)
 
 {
+  const local = value => ({ ...engine, fs: { read: async () => JSON.stringify({ ollama_base: value }) } })
+  const model = 'ollama-local:fixture'
+  const custom = await adapter.getConnection(local('http://127.0.0.1:11834'), '', model)
+  assert.equal(custom.base, 'http://127.0.0.1:11834')
+  for (const bad of ['https://example.test:11434', 'http://127.0.0.1:65536', 'http://127.0.0.1:11434/extra'])
+    await assert.rejects(adapter.getConnection(local(bad), '', model), /loopback host/)
+}
+
+
+{
   const discovery = await adapter.discoverModels(engine, connection)
   assert.equal(discovery.models[0].displayName, 'Codex with Pool')
   assert.deepEqual(discovery.models.map(x => x.name ?? x.id), models.map(x => x.id))

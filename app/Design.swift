@@ -12,6 +12,55 @@ enum Design {
         return field
     }
 
+    /// System colors tuned to stay readable as small text on both appearances.
+    static let warning = adaptive(light: (0.60, 0.29, 0.0), dark: (1.0, 0.70, 0.32))
+    static let critical = adaptive(light: (0.75, 0.10, 0.10), dark: (1.0, 0.52, 0.49))
+
+    private static func adaptive(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let value = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: value.0, green: value.1, blue: value.2, alpha: 1)
+        }
+    }
+
+    static func paragraph(_ text: String) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: text)
+        field.font = .systemFont(ofSize: 12)
+        field.textColor = .secondaryLabelColor
+        field.isSelectable = false
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    static func spinner() -> NSProgressIndicator {
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.setAccessibilityLabel("Working")
+        return spinner
+    }
+
+    /// Asks before an action. The action button names what happens; Return never triggers a destructive action.
+    static func confirm(_ title: String, detail: String, action: String, destructive: Bool = false, in window: NSWindow?, completion: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.alertStyle = destructive ? .warning : .informational
+        let button = alert.addButton(withTitle: action)
+        alert.addButton(withTitle: "Cancel")
+        if destructive {
+            button.hasDestructiveAction = true
+            button.keyEquivalent = ""
+        }
+        if let window, window.isVisible, window.attachedSheet == nil {
+            alert.beginSheetModal(for: window) { completion($0 == .alertFirstButtonReturn) }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            completion(alert.runModal() == .alertFirstButtonReturn)
+        }
+    }
+
     static func drawRoutes(in rect: NSRect, color: NSColor, accent: NSColor, lineWidth: CGFloat, dot: CGFloat) {
         let start = NSPoint(x: rect.minX + dot, y: rect.midY)
         let ends = [rect.maxY - dot, rect.midY, rect.minY + dot].map { NSPoint(x: rect.maxX - dot, y: $0) }

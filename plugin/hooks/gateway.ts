@@ -16,7 +16,7 @@ export class RouterConnectionError extends Error {
   }
 }
 
-async function readSettings($: EngineInterface): Promise<{ port?: unknown; gateway_token?: unknown; ollama?: unknown; ollama_keep?: unknown }> {
+async function readSettings($: EngineInterface): Promise<{ port?: unknown; gateway_token?: unknown; ollama?: unknown; ollama_keep?: unknown; ollama_base?: unknown }> {
   const directory = await $.env.get('CLAUDE_MULTI_ROUTER_HOME')
   const home = await $.env.get('HOME')
   if (!directory && !home?.startsWith('/')) throw new Error('The user home directory is unavailable.')
@@ -62,7 +62,10 @@ export async function switchLoaded($: EngineInterface, name: string, loaded: boo
 
 export async function getConnection($: EngineInterface, _endpoint: string, model?: string): Promise<Connection> {
   if (model?.startsWith('ollama-local:')) {
-    return Object.freeze({ base: 'http://127.0.0.1:11434', key: '', provider: 'ollama' })
+    const configured = (await readSettings($).catch(() => undefined))?.ollama_base
+    if (configured !== undefined && (typeof configured !== 'string' || !/^http:\/\/(127[.]0[.]0[.]1|\[::1\]):[1-9][0-9]{0,4}$/.test(configured) || Number(configured.split(':').pop()) > 65535))
+      throw new Error('Ollama address must use a loopback host and a valid port.')
+    return Object.freeze({ base: configured ?? 'http://127.0.0.1:11434', key: '', provider: 'ollama' })
   }
   try {
     const { port, gateway_token: key } = await readSettings($)

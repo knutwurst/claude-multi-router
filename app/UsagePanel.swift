@@ -145,7 +145,7 @@ final class UsageOverview: NSView {
                 let percent = item?["usedPercent"] as? Double
                 let known = item?["resetUnknown"] as? Bool != true
                 let reset = known ? (item?["resetAt"] as? Double).map { ", resets " + resetFormatter.string(from: Date(timeIntervalSince1970: $0)) } ?? "" : ""
-                let color: NSColor = (percent ?? 0) >= 90 ? .systemRed : (percent ?? 0) >= 75 ? .systemOrange : .systemBlue
+                let color: NSColor = (percent ?? 0) >= 90 ? Design.critical : (percent ?? 0) >= 75 ? Design.warning : .systemBlue
                 meterLine(label + reset, percent.map { "\(percentText($0 / 100)) used" }, (percent ?? 0) / 100, color, alert: (percent ?? 0) >= 90, y: 110 + Double(index) * 28, in: content)
             }
         } else if name == "DeepSeek" {
@@ -159,7 +159,7 @@ final class UsageOverview: NSView {
         let events = activity.filter { names.contains($0["service"] as? String ?? "") }
         let bottom = content.bounds.height
         guard let latest = events.first else {
-            let empty = Design.label("No recent requests", size: 11, color: .tertiaryLabelColor)
+            let empty = Design.label("No recent requests", size: 11, color: .secondaryLabelColor)
             empty.frame = NSRect(x: -2, y: bottom - 15, width: width, height: 15)
             content.addSubview(empty)
             return result
@@ -173,7 +173,7 @@ final class UsageOverview: NSView {
         let headline = Design.label("Last request: \(model)", size: 11, weight: .medium)
         headline.frame = NSRect(x: -2, y: bottom - 31, width: width - 110, height: 15)
         content.addSubview(headline)
-        let state = Design.label([failed ? "Failed" : nil, duration].compactMap { $0 }.joined(separator: " after "), size: 11, color: failed ? .systemOrange : .secondaryLabelColor, digits: true)
+        let state = Design.label([failed ? "Failed" : nil, duration].compactMap { $0 }.joined(separator: " after "), size: 11, color: failed ? Design.warning : .secondaryLabelColor, digits: true)
         state.alignment = .right
         state.frame = NSRect(x: width - 108, y: bottom - 31, width: 110, height: 15)
         content.addSubview(state)
@@ -184,7 +184,7 @@ final class UsageOverview: NSView {
         }
         if let cached = cachedText(latest) { notes.append(cached) }
         if notes.isEmpty { notes.append("No cache data") }
-        let note = Design.label(notes.joined(separator: ", "), size: 11, color: ["missed", "unreported"].contains(latest["cache"] as? String ?? "") ? .systemRed : .secondaryLabelColor)
+        let note = Design.label(notes.joined(separator: ". "), size: 11, color: ["missed", "unreported"].contains(latest["cache"] as? String ?? "") ? Design.critical : .secondaryLabelColor)
         note.frame = NSRect(x: -2, y: bottom - 15, width: width, height: 15)
         content.addSubview(note)
         result.toolTip = history(events, name: name)
@@ -222,7 +222,7 @@ final class UsageOverview: NSView {
         }
         let failed = latest["error"] as? Bool == true
         let duration = number(latest["duration_ms"]).map { String(format: "%.1f s", Double($0) / 1000) } ?? ""
-        line("Last request", "\(clean(latest["requested_model"] as? String) ?? "Unknown model"), \(failed ? "failed after " : "")\(duration)", color: failed ? .systemOrange : .labelColor, x: right, y: 57, width: width, in: content)
+        line("Last request", "\(clean(latest["requested_model"] as? String) ?? "Unknown model"), \(failed ? "failed after " : "")\(duration)", color: failed ? Design.warning : .labelColor, x: right, y: 57, width: width, in: content)
         result.toolTip = history(events, name: "Ollama")
         return result
     }
@@ -231,7 +231,7 @@ final class UsageOverview: NSView {
         let errors = number(row["errors"]) ?? 0
         let items: [(String, Any?, Double, Double, NSColor)] = [
             ("Input", row["input"], 0, 0.32, .labelColor), ("Output", row["output"], 0.32, 0.28, .labelColor),
-            ("Requests", row["requests"], 0.60, 0.22, .labelColor), ("Errors", row["errors"], 0.82, 0.18, errors > 0 ? .systemOrange : .labelColor)
+            ("Requests", row["requests"], 0.60, 0.22, .labelColor), ("Errors", row["errors"], 0.82, 0.18, errors > 0 ? Design.warning : .labelColor)
         ]
         for (heading, value, offset, share, color) in items {
             let label = Design.label(heading, size: 11, color: .secondaryLabelColor)
@@ -247,7 +247,7 @@ final class UsageOverview: NSView {
         let misses = number(row["cache_misses"]) ?? 0
         let cached = share(row["cached"], of: row["cache_input"])
         let cacheText = cached.map { misses > 0 ? "\($0)%, ignored \(misses)×" : "\($0)%" }
-        meterLine("Input from cache", cacheText, Double(cached ?? 0) / 100, misses > 0 ? .systemRed : .systemTeal, alert: misses > 0, x: x, y: y, width: width, in: content)
+        meterLine("Input from cache", cacheText, Double(cached ?? 0) / 100, misses > 0 ? Design.critical : .systemTeal, alert: misses > 0, x: x, y: y, width: width, in: content)
             .toolTip = "Share of the input that the service reused instead of reading it again. The first request of a chat always counts as 0%."
     }
 
@@ -257,11 +257,11 @@ final class UsageOverview: NSView {
                 let req = clean(event["requested_model"] as? String) ?? "—"
                 let actual = clean(event["actual_model"] as? String) ?? "unconfirmed"
                 let ms = number(event["duration_ms"]).map { String(format: "%.1f s", Double($0) / 1000) } ?? "—"
-                let failed = (event["error"] as? Bool) == true ? " · Error" : ""
-                let workers = name == "Codex with Pool" ? " · Luna \(text(event["workers_completed"]))/\(text(event["workers_started"]))" : ""
-                let tokens = " · In \(text(event["input"])) / Out \(text(event["output"]))"
-                let cached = cachedText(event).map { " · \($0)" } ?? ""
-                return "\(date) · \(actual) (requested: \(req)) · \(ms)\(workers)\(tokens)\(cached)\(failed)"
+                let failed = (event["error"] as? Bool) == true ? ", failed" : ""
+                let workers = name == "Codex with Pool" ? ", Luna \(text(event["workers_completed"]))/\(text(event["workers_started"]))" : ""
+                let tokens = ", in \(text(event["input"])), out \(text(event["output"]))"
+                let cached = cachedText(event).map { ", \($0)" } ?? ""
+                return "\(date): \(actual) (requested: \(req)), \(ms)\(workers)\(tokens)\(cached)\(failed)"
             }.joined(separator: "\n")
     }
 
@@ -271,7 +271,7 @@ final class UsageOverview: NSView {
         let popup = NSPopUpButton(frame: NSRect(x: 104, y: 1, width: content.bounds.width - 104, height: 24), pullsDown: false)
         popup.controlSize = .small
         popup.font = .systemFont(ofSize: 11)
-        popup.setAccessibilityLabel("Account for \(provider)")
+        popup.setAccessibilityLabel("\(provider == "claude" ? "Claude" : "Codex") account")
         popup.toolTip = "Account the Router uses for this service"
         (popup.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
         let menu = NSMenu()
@@ -286,9 +286,9 @@ final class UsageOverview: NSView {
             add(title, AccountAction(kind: .select, provider: provider, account: id, title: title))
         }
         menu.addItem(.separator())
-        add("Add account…", AccountAction(kind: .add, provider: provider, account: "", title: ""))
+        add("Add account", AccountAction(kind: .add, provider: provider, account: "", title: ""))
         if let current = items.first(where: { $0["id"] as? String == selected }), selected != "default", let title = current["title"] as? String {
-            add("Remove this account…", AccountAction(kind: .remove, provider: provider, account: selected ?? "", title: title))
+            add("Remove this account", AccountAction(kind: .remove, provider: provider, account: selected ?? "", title: title))
         }
         popup.menu = menu
         popup.selectItem(at: items.firstIndex { $0["id"] as? String == selected } ?? 0)
@@ -322,7 +322,7 @@ final class UsageOverview: NSView {
 
     @discardableResult
     private func meterLine(_ label: String, _ value: String?, _ fraction: Double, _ tint: NSColor, alert: Bool, x: Double = 0, y: Double, width: Double? = nil, in parent: NSView) -> NSView {
-        line(label, value ?? "No data yet", color: value == nil ? .secondaryLabelColor : alert ? .systemRed : .labelColor, x: x, y: y, width: width, in: parent)
+        line(label, value ?? "No data yet", color: value == nil ? .secondaryLabelColor : alert ? Design.critical : .labelColor, x: x, y: y, width: width, in: parent)
         let meter = Meter(frame: NSRect(x: x, y: y + 17, width: width ?? parent.bounds.width, height: 5), fraction: fraction, tint: tint)
         meter.setAccessibilityLabel(label)
         parent.addSubview(meter)

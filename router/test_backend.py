@@ -10,6 +10,11 @@ import router as r
 
 
 class BackendTests(unittest.TestCase):
+    def setUp(self):
+        reader = patch.object(r.ollama, 'path_settings', r.provider_paths)
+        reader.start()
+        self.addCleanup(reader.stop)
+
     def test_health_status_cli_authenticates_and_prints_local_endpoint(self):
         with tempfile.TemporaryDirectory() as home:
             state=Path(home).resolve()/'Library/Application Support/Claude Multi Router';state.mkdir(parents=True)
