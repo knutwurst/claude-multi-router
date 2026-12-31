@@ -48,20 +48,28 @@ try {
   const states = [base, { ...base, mode: 'subagent' }, { ...base, enabled: false }, { ...base, model: 'plain' }, unset]
   const draftAt = (state, columns = 84, extra = {}) => renderUI($, { surface: 'desktop', component: 'AbovePrompt', requestId: 'above-prompt-draft', props: { bodyColumns: columns, maxRows: 12 } },
     { preferences: state, route: route(state), models, notice: '', endpoint: '', ...extra }, actions)
-  for (const state of states) for (const columns of [30, 45, 60, 84, 140]) {
-    const tree = render(state, {}, 'desktop', columns)
-    assert.equal(JSON.stringify(tree), JSON.stringify(draftAt(state, columns)), 'the bar looks the same before and after the first message')
+  const keys = ['service', 'model', 'reasoning-effort']
+  for (const state of states) for (const columns of [30, 45, 60, 84, 140]) for (const isDraft of [true, false]) {
+    const tree = isDraft ? draftAt(state, columns) : render(state, {}, 'desktop', columns)
     assert.equal(tree.children.length, 1, 'the bar has no extra rows')
-    assert.equal(named(tree, 'Select').length, 0, 'the app drops Select before the first message')
+    assert.deepEqual(named(tree, 'Select').map(node => node.props.key), isDraft ? [] : keys, 'only a running chat draws Select')
     assert.ok(named(tree, 'Button').every(node => named(node, 'Svg').length === 0), 'the app drops pictures inside buttons before the first message')
-    assert.deepEqual(named(tree, 'Button').map(node => node.props.key), ['service', 'model', 'reasoning-effort', 'mode-never', 'mode-subagent', 'mode-full'])
-    assert.deepEqual(named(tree, 'Button').slice(3).map(node => node.props.label), ['Off', 'Subagents', 'On'], 'mode buttons keep their full accessible names')
+    assert.deepEqual(named(tree, 'Button').map(node => node.props.key), [...isDraft ? keys : [], 'mode-never', 'mode-subagent', 'mode-full'])
+    assert.deepEqual(named(tree, 'Button').slice(-3).map(node => node.props.label), ['Off', 'Subagents', 'On'], 'mode buttons keep their full accessible names')
     for (const key of ['service', 'model']) assert.equal(slot(tree, `${key}-slot`).props.flexShrink, 1, `${key} may shrink`)
     assert.equal(slot(tree, 'mode').props.flexShrink, 0, 'the switch never shrinks')
   }
-  assert.deepEqual(['service', 'model', 'reasoning-effort'].map(key => button(render(base), key).props.label), ['Codex with Pool', 'example-long', 'High'])
-  assert.equal(button(render(unset), 'model').props.label, 'Select a model')
-  const wide = render(base, {}, 'desktop', 84), middle = render(base, {}, 'desktop', 50), narrow = render(base, {}, 'desktop', 30)
+  const selects = named(render(base, { openMenu: { key: 'model' } }), 'Select')
+  assert.deepEqual(selects.map(node => node.props.value), ['Codex with Pool', 'pool', 'high'])
+  assert.deepEqual(selects[1].props.options.map(one => one.label), ['example-long'])
+  assert.equal(render(base, { openMenu: { key: 'model' } }).children.length, 1, 'a running chat opens the native list')
+  await selects[0].props.onSelect('Pool only')
+  await selects[1].props.onSelect('plain')
+  await selects[2].props.onSelect('low')
+  assert.deepEqual(calls.splice(0), [['setModel', 'only'], ['setModel', 'plain'], ['setEffort', 'low']])
+  assert.deepEqual(['service', 'model', 'reasoning-effort'].map(key => button(draftAt(base), key).props.label), ['Codex with Pool', 'example-long', 'High'])
+  assert.equal(button(draftAt(unset), 'model').props.label, 'Select a model')
+  const wide = render(base, {}, 'desktop', 84), middle = render(base, {}, 'desktop', 54), narrow = render(base, {}, 'desktop', 30)
   assert.deepEqual(modeWords(wide), ['Off', 'Subagents', 'On'])
   assert.deepEqual(modeWords(middle), ['Off', 'Sub', 'On'], 'the switch shortens its label before the names shrink')
   assert.deepEqual([wide, middle, narrow].map(tree => slot(tree, 'controls').props.flexDirection), ['row', 'row', 'column'], 'only a very narrow bar takes two rows')
@@ -80,7 +88,7 @@ try {
   assert.deepEqual(options({ ...base, model: 'plain' }, 'model'), ['deepseek-v4-pro', 'deepseek-flash'])
   assert.ok(!button(open(unset, 'model'), 'model-option-'), 'the placeholder is no choice')
   const run = async (tree, key) => { calls.length = 0; await press(tree, key); return calls.splice(0) }
-  assert.deepEqual(await run(render(unset), 'model'), [['setOpenMenu', { key: 'model' }]])
+  assert.deepEqual(await run(draftAt(unset), 'model'), [['setOpenMenu', { key: 'model' }]])
   assert.deepEqual(await run(open(base, 'model'), 'model'), [['setOpenMenu', null]])
   assert.deepEqual(await run(open(unset, 'model'), 'model-option-pool'), [['setOpenMenu', null], ['setModel', 'pool']])
   assert.deepEqual(await run(open(base, 'service'), 'service-option-Pool only'), [['setOpenMenu', null], ['setModel', 'only']], 'a service change keeps the model name')
@@ -100,7 +108,7 @@ try {
   if (process.env.ROUTER_UI_DUMP) {
     const rows = []
     for (const width of [900, 740, 640, 560, 500, 460, 420, 380, 320]) for (const [index, state] of [base, { ...base, mode: 'subagent', model: 'plain' }, unset].entries())
-      rows.push({ width, tree: draftAt(state, Math.trunc((width - 24) / 8.8), { isConnected: true, openMenu: width === 740 && index === 1 ? { key: 'model' } : null }) })
+      rows.push({ width, tree: index === 2 ? draftAt(state, Math.trunc((width - 24) / 8.8), { isConnected: true }) : render(state, { isConnected: true }, 'desktop', Math.trunc((width - 24) / 8.8)) })
     await writeFile(process.env.ROUTER_UI_DUMP, JSON.stringify(rows))
   }
   console.log('Router bar layout tests passed')

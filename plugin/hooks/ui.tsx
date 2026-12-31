@@ -16,6 +16,7 @@ type UIActions = {
 }
 
 const selectLimit = 64
+const draftRequest = 'above-prompt-draft'
 const searchableFrom = 9
 const track = '#8b8d9829'
 const knobs: Record<Mode | 'never', string> = { never: '#8b8d9866', subagent: '#26805a', full: '#26805a' }
@@ -125,23 +126,26 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
     )
   }
 
-  // One design for every desktop chat. Before the first message the app drops Select and any Svg inside
-  // a Button, so the bar uses only Box, Text and Button. Flexbox handles the widths; fitBar only picks
-  // the short labels or the second row, and the names cut off with an ellipsis after that.
+  // Before the first message the app drops Select and any Svg inside a Button, so new chats get text
+  // pickers. Everything else is shared. Flexbox handles the widths; fitBar only picks the short labels
+  // or the second row, and the names cut off with an ellipsis after that.
+  const isDraft = e.requestId === draftRequest
   const menus = [serviceMenu, modelMenu, effortMenu]
   const titles = menus.map(menu => menu.options.find(one => one.value === menu.value)?.label ?? menu.value)
-  const fit = fitBar(titles, Object.values(modeLabels), Object.values(shortModeLabels), e.props.bodyColumns)
+  const fit = fitBar(titles, Object.values(modeLabels), Object.values(shortModeLabels), e.props.bodyColumns, !isDraft)
   const segmentLabels = fit.isShort ? shortModeLabels : modeLabels
   const picker = (menu: Menu, part: Menu['part']) =>
     pickerMenu($, e, state.openMenu, { ...menu, part, searchable: menu.options.length > searchableFrom }, actions.setOpenMenu)
-  const opened = menus.findIndex(menu => menu.key === state.openMenu?.key)
+  const opened = !isDraft ? -1 : menus.findIndex(menu => menu.key === state.openMenu?.key)
   return (
     <Box key="router-bar" flexDirection="column" paddingX={1}>
       <Box key="controls" flexDirection={fit.isStacked ? 'column' : 'row'} alignItems={fit.isStacked ? 'stretch' : 'center'} columnGap={1} rowGap={1}>
         <Box key="pickers" flexDirection="row" alignItems="center" columnGap={1} flexGrow={1} flexShrink={1} minWidth={0}>
           {dot}
           {menus.map((menu, index) => (
-            <Box key={`${menu.key}-slot`} flexDirection="column" flexShrink={menu === effortMenu ? 0 : 1} minWidth={fit.floors[index]}>{picker(menu, 'button')}</Box>
+            <Box key={`${menu.key}-slot`} flexDirection="column" flexShrink={menu === effortMenu ? 0 : 1} minWidth={fit.floors[index]}>
+              {isDraft ? picker(menu, 'button') : <Select key={menu.key} value={menu.value} onSelect={menu.onSelect} options={menu.options} />}
+            </Box>
           ))}
         </Box>
         <Box key="mode" flexDirection="row" alignItems="center" flexShrink={0} alignSelf={fit.isStacked ? 'flex-start' : undefined}
