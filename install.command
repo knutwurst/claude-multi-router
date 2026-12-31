@@ -37,6 +37,7 @@ cat > "$staged_bundle/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 cp router/router.py router/sessions.py router/cache_guard.py router/ollama.py router/provider_paths.py "$staged_bundle/Contents/Resources/"
+cp LICENSE "$staged_bundle/Contents/Resources/"
 mkdir "$staged_bundle/Contents/Resources/plugin"
 (cd plugin && cp -R .claude-plugin hooks types assets README.md LICENSE "$staged_bundle/Contents/Resources/plugin/")
 rm -rf "$staged_bundle/Contents/Resources/plugin/.claude-plugin/types"

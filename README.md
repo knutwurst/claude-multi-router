@@ -16,6 +16,7 @@
   <img src="https://img.shields.io/github/downloads/knutwurst/claude-multi-router/total?style=for-the-badge&color=22c55e" alt="Downloads">
   <img src="https://img.shields.io/badge/macOS-13%2B-22c55e?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 13 or newer">
   <img src="https://img.shields.io/badge/Mac-Apple%20silicon%20%7C%20Intel-3a3a3a?style=for-the-badge" alt="Apple silicon and Intel">
+  <img src="https://img.shields.io/github/license/knutwurst/claude-multi-router?style=for-the-badge&color=3a3a3a" alt="License">
 </p>
 
 <p align="center">
@@ -244,5 +245,9 @@ If you like what I do, you can buy me a coffee*:
 </p>
 
 <sub>*It doesn't have to be a generous donation. A few cents are enough to show me who is interested in further development. So the motivation stays and I just know that I am not programming for the bin ;)</sub>
+
+## License
+
+GNU General Public License v3.0 or later, see [LICENSE](LICENSE). The plugin in `plugin/` is under the [MIT License](plugin/LICENSE).
 
 Copyright © 2026 Knutwurst.
