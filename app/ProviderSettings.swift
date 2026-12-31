@@ -25,23 +25,36 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
             self.id = id; self.label = label; self.kind = kind
         }
     }
-    private let categories = ["General", "Codex", "Claude Code", "Codex Pool", "DeepSeek", "Ollama", "About"]
-    private let symbols = ["gearshape", "chevron.left.forwardslash.chevron.right", "sparkles", "person.2", "water.waves", "laptopcomputer", "info.circle"]
-    private let fields: [[Field]] = [[],
-        [.init("codex_binary", "Executable", .file), .init("codex_home", "Default profile", .directory), .init("codex_temp_dir", "Temporary workspace root", .directory)],
-        [.init("claude_binary", "Executable", .file), .init("claude_config_dir", "Default profile", .directory), .init("claude_temp_dir", "Temporary workspace root", .directory)],
-        [.init("pool_binary", "Executable", .file), .init("pool_root", "Pool data folder", .directory), .init("pool_temp_dir", "Temporary workspace root", .directory)],
-        [.init("deepseek_endpoint", "HTTPS API address", .address)],
-        [.init("ollama_binary", "Executable", .file), .init("ollama_models", "Model folder", .directory), .init("ollama_endpoint", "Local API address", .address)],
-        []]
-    private let notes = [
-        "Manage the app and its Claude Code integration.",
-        "Other accounts keep their own profiles. The Router creates an isolated folder for each workspace.",
-        "Other accounts keep their own profiles. The Router creates an isolated folder for each workspace.",
-        "The Router reads pool.json from the data folder. Start on main must stay off.",
-        "DeepSeek uses an API, not a local program. Requests go to the saved address. Use a separate key for a custom address.",
-        "The executable and model folder apply when the Router starts Ollama. Stop managed Ollama before changing these settings.",
-        "Use Codex, DeepSeek, Ollama and Claude models in Claude Code and Claude Desktop."]
+    private struct Page {
+        let title: String
+        let symbol: String
+        var fields: [Field] = []
+        let note: String
+        /// An HTTPS service that needs only an address and a key.
+        static func api(_ title: String, id: String, symbol: String) -> Page {
+            Page(title: title, symbol: symbol, fields: [.init(id + "_endpoint", "HTTPS API address", .address)],
+                 note: "\(title) uses an API, not a local program. Requests go to the saved address. Use a separate key for a custom address.")
+        }
+    }
+    private let pages: [Page] = [
+        Page(title: "General", symbol: "gearshape", note: "Manage the app and its Claude Code integration."),
+        Page(title: "Codex", symbol: "chevron.left.forwardslash.chevron.right",
+             fields: [.init("codex_binary", "Executable", .file), .init("codex_home", "Default profile", .directory), .init("codex_temp_dir", "Temporary workspace root", .directory)],
+             note: "Other accounts keep their own profiles. The Router creates an isolated folder for each workspace."),
+        Page(title: "Claude Code", symbol: "sparkles",
+             fields: [.init("claude_binary", "Executable", .file), .init("claude_config_dir", "Default profile", .directory), .init("claude_temp_dir", "Temporary workspace root", .directory)],
+             note: "Other accounts keep their own profiles. The Router creates an isolated folder for each workspace."),
+        Page(title: "Codex Pool", symbol: "person.2",
+             fields: [.init("pool_binary", "Executable", .file), .init("pool_root", "Pool data folder", .directory), .init("pool_temp_dir", "Temporary workspace root", .directory)],
+             note: "The Router reads pool.json from the data folder. Start on main must stay off."),
+        .api("DeepSeek", id: "deepseek", symbol: "water.waves"),
+        .api("Kimi", id: "kimi", symbol: "moon.stars"),
+        Page(title: "Ollama", symbol: "laptopcomputer",
+             fields: [.init("ollama_binary", "Executable", .file), .init("ollama_models", "Model folder", .directory), .init("ollama_endpoint", "Local API address", .address)],
+             note: "The executable and model folder apply when the Router starts Ollama. Stop managed Ollama before changing these settings."),
+        Page(title: "About", symbol: "info.circle", note: "Use Codex, DeepSeek, Kimi, Ollama and Claude models in Claude Code and Claude Desktop."),
+    ]
+    private var categories: [String] { pages.map(\.title) }
     private var window: NSWindow?
     private let spinner = Design.spinner()
     private let body = NSStackView()
@@ -49,7 +62,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
     private lazy var saveButton = NSButton(title: "Save changes", target: self, action: #selector(save))
     private var command: Command?
     private var general: [Action] = []
-    private var providers: [Int: [Action]] = [:]
+    private var providers: [String: [Action]] = [:]
     private var snapshot: Snapshot?
     private var draft: [String: String] = [:]
     private var inputs: [String: NSTextField] = [:]
@@ -72,7 +85,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
         message.toolTip = text.isEmpty ? nil : text
     }
 
-    func show(command: @escaping Command, general: [Action], providers: [Int: [Action]]) {
+    func show(command: @escaping Command, general: [Action], providers: [String: [Action]]) {
         self.command = command; self.general = general; self.providers = providers
         if window == nil { build() }
         if window?.isVisible != true && !busy { load() }
@@ -207,7 +220,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
         return label
     }
 
-    private var actions: [Action] { page == 0 ? general : providers[page, default: []] }
+    private var actions: [Action] { page == 0 ? general : providers[pages[page].title, default: []] }
 
     private func renderAbout() {
         let links = NSStackView(views: [About.link("github.com/knutwurst/claude-multi-router", to: About.repository), About.link("License", to: About.license), About.link("Additional terms", to: About.notice), NSView()])
@@ -227,10 +240,10 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
     private func render() {
         for view in body.arrangedSubviews { body.removeArrangedSubview(view); view.removeFromSuperview() }
         inputs.removeAll(); automaticButtons.removeAll(); visibleFields.removeAll()
-        let poolMissing = page == 3 && snapshot != nil && (snapshot?.effective["pool_binary"] ?? nil) == nil
-        row(detail(poolMissing ? "Codex with Pool needs CodexPool, an extra tool that is not public yet. All other services work without it." : notes[page]))
+        let poolMissing = pages[page].title == "Codex Pool" && snapshot != nil && (snapshot?.effective["pool_binary"] ?? nil) == nil
+        row(detail(poolMissing ? "Codex with Pool needs CodexPool, an extra tool that is not public yet. All other services work without it." : pages[page].note))
         if let snapshot {
-            for (index, field) in fields[page].enumerated() {
+            for (index, field) in pages[page].fields.enumerated() {
                 let effective = snapshot.effective[field.id].flatMap { $0 } ?? "Not found"
                 let input = NSTextField(string: draft[field.id, default: ""])
                 input.placeholderString = "Automatic"
@@ -257,7 +270,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
                 inputRow.spacing = 6
                 row(card([Design.label(field.label, size: 13, weight: .semibold), inputRow, detail("In use: " + effective, path: true)]))
             }
-            if page == 3 { row(detail("Configuration: " + snapshot.pool_config, path: true)) }
+            if pages[page].title == "Codex Pool" { row(detail("Configuration: " + snapshot.pool_config, path: true)) }
         }
         if !actions.isEmpty {
             let rows = actions.enumerated().map { index, action in (action.checked != nil, actionRow(action, tag: index)) }
@@ -327,7 +340,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
         guard let index = categories.firstIndex(of: identifier.rawValue) else { return nil }
         let item = NSToolbarItem(itemIdentifier: identifier)
         item.label = categories[index]
-        item.image = NSImage(systemSymbolName: symbols[index], accessibilityDescription: categories[index])
+        item.image = NSImage(systemSymbolName: pages[index].symbol, accessibilityDescription: categories[index])
         item.target = self
         item.action = #selector(switchPage(_:))
         return item

@@ -68,6 +68,17 @@ def status(keep):
         models.append({'name':name,'size':(active or row).get('size') or row.get('size') or 0,'loaded':active is not None,'until':_until(active.get('expires_at')) if active else None})
     return {'running':True,'keep':keep,'models':models}
 
+def _output(command):
+    try:return subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=3).stdout.decode(errors='replace')
+    except (OSError,subprocess.SubprocessError):return ''
+
+def machine():
+    gpu=[int(x) for x in re.findall(r'"Device Utilization %"=(\d+)',_output(['/usr/sbin/ioreg','-r','-d','1','-w','0','-c','IOAccelerator']))]
+    cpu=[float(x[0].replace(',','.')) for line in _output(['/bin/ps','-Ao','pcpu=,comm=']).splitlines() if len(x:=line.split(None,1))==2 and Path(x[1]).name.lower().startswith('ollama')]
+    try:memory=os.sysconf('SC_PHYS_PAGES')*os.sysconf('SC_PAGE_SIZE')
+    except (OSError,ValueError):memory=None
+    return {'gpu':min(100,max(gpu)) if gpu else None,'cpu':min(100,round(sum(cpu)/(os.cpu_count() or 1),1)) if cpu else None,'memory':memory}
+
 def _local(name,keep):
     state=status(keep)
     if not state['running']:raise ValueError(state['error'])

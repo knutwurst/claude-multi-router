@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  Use Codex, DeepSeek, Ollama and Claude models in Claude Code and Claude Desktop, controlled from the menu bar of your Mac.
+  Use Codex, DeepSeek, Kimi, Ollama and Claude models in Claude Code and Claude Desktop, controlled from the menu bar of your Mac.
 </p>
 
 <p align="center">
@@ -37,12 +37,13 @@
 
 The Router runs a small gateway on your Mac. Claude Code sends its requests there, and the gateway passes them to the service you picked. You keep your usual Claude Code tools and permissions, and choose a model for each chat with `/router`.
 
-- Codex and Claude Code run through your own logins. DeepSeek uses your API key, Ollama runs on your Mac.
+- Codex and Claude Code run through your own logins. DeepSeek and Kimi use your API keys, Ollama runs on your Mac.
 - The menu bar popup shows tokens, errors, cache share and the 5-hour and 7-day limits.
 - You can add several Claude and Codex accounts and switch between them on the card.
 - If a service charges a long chat again instead of using its cache, the card turns red. After two misses in a row the Router stops the next request.
 - It starts Ollama in the background, loads models and frees their memory.
 - You choose which models show up in the list.
+- You pick the cards you want to see and drag them into your order.
 - Claude Desktop can use the same models in Third-party mode.
 
 ## Screenshots
@@ -88,6 +89,7 @@ You need macOS 13 or newer and Python 3.9 or newer. If Python is missing, run `x
 | Codex | The Codex CLI or the ChatGPT app, signed in |
 | Claude Code | The `claude` CLI with a Pro, Max, Team or Enterprise login |
 | DeepSeek | An API key, saved under Settings > DeepSeek |
+| Kimi | An API key from platform.kimi.ai, saved under Settings > Kimi |
 | Ollama | The Ollama app |
 | Codex with Pool | CodexPool, see below |
 
@@ -95,7 +97,7 @@ GitHub Actions builds each release from the tagged source, and the release notes
 
 ### Codex with Pool
 
-The screenshots show a card called **Codex with Pool**. It needs CodexPool, an extra tool of mine that is not public. I may release it later. Until then the card tells you that the tool is missing, and the Router leaves its models out of the list. You can use all other services without it.
+The screenshots show a card called **Codex with Pool**. It needs CodexPool, an extra tool of mine that is not public. Without that tool, the Router hides the card and leaves the pool models out of the list. You can use all other services.
 
 ## Plugin mode or Third-party mode
 
@@ -120,6 +122,12 @@ Click **Select models** in the app. Clear the checkbox of a service or a single 
 
 Keep at least one Third-party model enabled. **Ollama** controls the local Ollama models that the plugin adds. In Third-party mode, restart Claude Desktop to load the new list.
 
+## Arrange the cards
+
+The app shows a card for each service you can use: Claude and Codex after sign-in, DeepSeek and Kimi with an API key, Ollama and Codex with Pool once you install them. Click **Cards** to show or hide a card yourself. A card you turn on stays visible without a login or key. **Show available services only** returns to the automatic choice.
+
+Drag a card to move it, or right-click it and choose **Move back**, **Move forward** or **Hide**. Hiding a card changes the dashboard only. Use **Select models** to turn off a service.
+
 ## Load local models
 
 In Settings, open **Ollama** and choose **Manage models** to load a model before you need it, or to unload it and free its memory. **Keep loaded** sets how long a model stays in memory after an answer: 30 minutes by default, any time up to 7 days, or until you unload it. A new time also applies to models that are loaded now. Loading a model does not read a chat in advance, so the first message of a chat still takes its full time.
@@ -132,7 +140,7 @@ The app keeps your data in `~/Library/Application Support/Claude Multi Router`, 
 
 | File | Content |
 |---|---|
-| `config.json` | DeepSeek key, gateway token, model selection and usage counters |
+| `config.json` | API keys, gateway token, model and card selection, usage counters |
 | `plugin.json` | Port, gateway token and the Ollama switch for the plugin |
 | `local.json` | Optional paths that you create yourself |
 | `original/` | Claude Desktop configuration saved before the first mode change |
@@ -155,13 +163,13 @@ By default, the app uses Claude Desktop's folders in `~/Library/Application Supp
 
 Open Settings from the gear or press Command-comma. Each provider page shows the current path or address. Enter an override or choose a file or folder, then select **Save changes**. Choose **Use automatic** to clear an override. Separate Codex and Claude Code accounts keep their own profiles. The Router creates isolated temporary working folders under the selected root.
 
-DeepSeek uses an HTTPS API. Save a separate key after selecting a custom address. Use a loopback address for Ollama. Stop Router-managed Ollama before changing its executable, model folder or address. If you installed an earlier version of the Claude Code plugin, install the bundled update from General and run `/reload-plugins` before using a custom Ollama address in Claude Code.
+DeepSeek and Kimi use HTTPS APIs. Save a separate key after selecting a custom address. Use a loopback address for Ollama. Stop Router-managed Ollama before changing its executable, model folder or address. If you installed an earlier version of the Claude Code plugin, install the bundled update from General and run `/reload-plugins` before using a custom Ollama address in Claude Code.
 
 In the main window, **Reset usage totals** starts a new counting period. It keeps recent request history and provider limits. Account changes and provider limit resets do not reset these totals.
 
 ## Workflow rules for external models
 
-To share rules with Codex, DeepSeek and Codex Pool workers, set `external_rules_file` in the Router's `local.json` to the absolute path of your `CLAUDE.md`. Add one pair of markers on their own lines:
+To share rules with Codex, DeepSeek, Kimi and Codex Pool workers, set `external_rules_file` in the Router's `local.json` to the absolute path of your `CLAUDE.md`. Add one pair of markers on their own lines:
 
 ```markdown
 <!-- router:external-rules -->
@@ -182,6 +190,8 @@ The Router keeps Codex chats open in memory and sends only the new messages, so 
 The Router checks each follow-up request that arrives within five minutes. If a service charges the earlier chat again, its card turns red and counts the miss. After two misses in a row of 20,000 tokens or more, the Router stops the next request with an error. Send the message again to continue anyway. Ollama runs on your Mac without token costs, so the Router does not check it.
 
 The Claude and Codex cards show the 5-hour and 7-day limits and refresh them every minute while the window is open. The menu on each card picks the account the Router uses. "Add account" opens the sign-in page in your browser and stores that login in its own folder, so your existing Claude Code and Codex logins stay as they are. To use a second ChatGPT workspace, add an account and choose the workspace during sign-in.
+
+The Ollama card shows the memory your loaded models use, the GPU load of your Mac and the CPU load of Ollama. Its tokens per second cover the whole last request, including the time to load the model and read the prompt.
 
 The gateway supports `POST /v1/messages`. Codex and Claude Code replies arrive in one piece. I have not confirmed image support.
 
@@ -230,7 +240,7 @@ Select **Plugin mode** and turn off the login item. Remove the plugin with the c
 
 ## Disclaimer
 
-This is an independent project. It is not affiliated with or endorsed by Anthropic, OpenAI, DeepSeek or Ollama. You use your own accounts and keys, and the terms of each service apply.
+This is an independent project. It is not affiliated with or endorsed by Anthropic, OpenAI, DeepSeek, Moonshot AI or Ollama. You use your own accounts and keys, and the terms of each service apply.
 
 ## Credits
 

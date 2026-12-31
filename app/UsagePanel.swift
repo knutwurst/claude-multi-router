@@ -19,26 +19,42 @@ final class AccountAction: NSObject {
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
 final class UsageOverview: NSView {
-    static let height: CGFloat = 612
-    private let gridHeight = 500.0
-    private let canvasSize = NSSize(width: 768, height: UsageOverview.height)
+    private static let gridTop = 24.0, gap = 10.0, cardHeight = 214.0
+    /// Space the header, the footer and the window margins need next to the cards.
+    private static let surroundings = 170.0
+    private let grid = FlippedView()
+    private let scroller = NSScrollView()
+    private let sinceLabel = Design.label("", size: 12, weight: .medium, color: .secondaryLabelColor)
     private var ollama: [String: Any] = [:]
+    private var cards: [CardInfo] = []
+    private var cardViews: [CardView] = []
+    private var dragging = false
+    private var waiting: String?
+    private var contentHeight = UsageOverview.gridTop + UsageOverview.cardHeight * 2 + UsageOverview.gap
 
     override init(frame frameRect: NSRect) {
-        super.init(frame: NSRect(origin: .zero, size: NSSize(width: 768, height: UsageOverview.height)))
+        super.init(frame: NSRect(x: 0, y: 0, width: Design.width, height: contentHeight))
+        sinceLabel.frame = NSRect(x: -2, y: 0, width: 230, height: 16)
+        addSubview(sinceLabel)
+        scroller.drawsBackground = false
+        scroller.hasVerticalScroller = true
+        scroller.scrollerStyle = .overlay
+        scroller.verticalScrollElasticity = .none
+        scroller.documentView = grid
+        addSubview(scroller)
     }
 
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: Design.width, height: contentHeight) }
 
     var onAccountAction: ((AccountAction) -> Void)?
+    var onKeyAction: ((String, String) -> Void)?
+    var onCardsChange: ((Data) -> Void)?
+    var onResize: (() -> Void)?
     private let poolServices = ["Codex with Pool", "Pool only"]
-    private let styles: [String: (String, NSColor)] = [
-        "Claude": ("sparkles", .systemOrange), "Codex": ("chevron.left.forwardslash.chevron.right", .systemIndigo),
-        "Codex with Pool": ("person.2.fill", .systemTeal), "DeepSeek": ("water.waves", .systemBlue)
-    ]
     private var accounts: [String: Any] = [:]
     private var poolLimits: [String: Any]?
     private var poolInstalled = true
@@ -56,6 +72,7 @@ final class UsageOverview: NSView {
     }()
     private var lastSnapshot = ""
     func render(_ raw: String) {
+        guard !dragging else { waiting = raw; return }
         guard raw != lastSnapshot else { return }
         guard let data = raw.data(using: .utf8),
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
@@ -63,25 +80,156 @@ final class UsageOverview: NSView {
         accounts = object["accounts"] as? [String: Any] ?? [:]
         poolLimits = object["pool_limits"] as? [String: Any]
         poolInstalled = object["pool_installed"] as? Bool != false
-        subviews.forEach { $0.removeFromSuperview() }
         let since = object["since"] as? String ?? ""
-        if !since.isEmpty {
-            let label = Design.label("Usage since \(sinceText(since))", size: 12, weight: .medium, color: .secondaryLabelColor)
-            label.frame = NSRect(x: -2, y: 0, width: canvasSize.width, height: 16)
-            addSubview(label)
-        }
-        var rows = normalize(object["services"] as? [[String: Any]] ?? [])
-        let local = rows.first { $0["name"] as? String == "Ollama" } ?? [:]
-        rows = Array(rows.filter { $0["name"] as? String != "Ollama" }.prefix(4))
+        sinceLabel.stringValue = since.isEmpty ? "" : "Usage since \(sinceText(since))"
+        cards = (object["cards"] as? [[String: Any]] ?? []).compactMap(CardInfo.init)
         if let state = object["ollama"] as? [String: Any] { ollama = state }
+        let rows = normalize(object["services"] as? [[String: Any]] ?? [])
         let activity = object["activity"] as? [[String: Any]] ?? []
-        let top = 24.0, gap = 12.0
-        let size = NSSize(width: (canvasSize.width - gap) / 2, height: (gridHeight - top - gap) / 2)
-        for (index, row) in rows.enumerated() {
-            let origin = NSPoint(x: Double(index % 2) * (size.width + gap), y: top + Double(index / 2) * (size.height + gap))
-            addSubview(card(row, activity: activity, frame: NSRect(origin: origin, size: size)))
+        let visible = cards.filter(\.visible)
+        grid.subviews.forEach { $0.removeFromSuperview() }
+        cardViews = visible.enumerated().map { index, info in
+            let row = rows.first { $0["name"] as? String == info.service } ?? [:]
+            let view = card(info, row, activity: activity, frame: slot(index))
+            view.onDrag = { [weak self] in self?.drag($0, $1) }
+            view.contextMenu = { [weak self] in self?.contextMenu(for: info) ?? NSMenu() }
+            grid.addSubview(view)
+            return view
         }
-        addSubview(ollamaCard(local, activity: activity, frame: NSRect(x: 0, y: gridHeight + gap, width: canvasSize.width, height: canvasSize.height - gridHeight - gap)))
+        let addsTile = visible.isEmpty || (visible.count % 2 == 1 && visible.count < cards.count)
+        if addsTile { grid.addSubview(AddCardTile(frame: slot(visible.count), target: self, action: #selector(showCardsMenu(_:)))) }
+        resize(rows: (visible.count + (addsTile ? 1 : 0) + 1) / 2)
+    }
+
+    private func slot(_ index: Int) -> NSRect {
+        let width = (Design.width - Self.gap) / 2
+        return NSRect(x: Double(index % 2) * (width + Self.gap), y: Double(index / 2) * (Self.cardHeight + Self.gap), width: width, height: Self.cardHeight)
+    }
+
+    /// Grows with the number of cards and scrolls when the screen is too low for all of them.
+    private func resize(rows: Int) {
+        let full = Double(rows) * (Self.cardHeight + Self.gap) - Self.gap
+        let screen = window?.screen ?? NSScreen.main
+        let room = max(Self.cardHeight, (screen?.visibleFrame.height ?? 900) - Self.surroundings - Self.gridTop)
+        grid.setFrameSize(NSSize(width: Design.width, height: full))
+        let height = min(full, room)
+        scroller.frame = NSRect(x: 0, y: Self.gridTop, width: Design.width, height: height)
+        guard contentHeight != Self.gridTop + height else { return }
+        contentHeight = Self.gridTop + height
+        invalidateIntrinsicContentSize()
+        onResize?()
+    }
+
+    private func drag(_ view: CardView, _ event: NSEvent) {
+        guard let window, let start = cardViews.firstIndex(of: view), cardViews.count > 1 else { return }
+        let origin = view.frame.origin, first = grid.convert(event.locationInWindow, from: nil)
+        var moved = false
+        dragging = true
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if next.type == .leftMouseUp { break }
+            let point = grid.convert(next.locationInWindow, from: nil)
+            let delta = NSPoint(x: point.x - first.x, y: point.y - first.y)
+            if !moved {
+                guard hypot(delta.x, delta.y) > 4 else { continue }
+                moved = true
+                grid.addSubview(view, positioned: .above, relativeTo: nil)
+                view.lifted = true
+                NSCursor.closedHand.push()
+            }
+            view.setFrameOrigin(NSPoint(x: origin.x + delta.x, y: origin.y + delta.y))
+            grid.autoscroll(with: next)
+            let center = NSPoint(x: view.frame.midX, y: view.frame.midY)
+            let target = cardViews.indices.min { distance(center, slot($0)) < distance(center, slot($1)) } ?? start
+            if let current = cardViews.firstIndex(of: view), current != target {
+                cardViews.insert(cardViews.remove(at: current), at: target)
+                arrange(except: view)
+            }
+        }
+        if moved {
+            NSCursor.pop()
+            view.lifted = false
+            arrange()
+        }
+        dragging = false
+        if cardViews.firstIndex(of: view) != start {
+            waiting = nil
+            saveOrder(cardViews.map(\.id))
+        } else if let raw = waiting {
+            waiting = nil
+            render(raw)
+        }
+    }
+
+    private func distance(_ point: NSPoint, _ frame: NSRect) -> Double { hypot(point.x - frame.midX, point.y - frame.midY) }
+
+    private func arrange(except moving: CardView? = nil) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
+            for (index, view) in cardViews.enumerated() where view !== moving { view.animator().setFrameOrigin(slot(index).origin) }
+        }
+    }
+
+    /// Hidden cards keep their place between the visible ones.
+    private func saveOrder(_ visible: [String]) {
+        var remaining = visible[...]
+        saveCards(order: cards.map { $0.visible ? remaining.popFirst() ?? $0.id : $0.id }, shown: choices)
+    }
+
+    private var choices: [String: Bool] { Dictionary(uniqueKeysWithValues: cards.filter { !$0.automatic }.map { ($0.id, $0.visible) }) }
+
+    private func saveCards(order: [String], shown: [String: Bool]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["order": order, "shown": shown] as [String: Any]) else { return }
+        lastSnapshot = ""
+        onCardsChange?(data)
+    }
+
+    private func setVisible(_ info: CardInfo, _ visible: Bool) {
+        var shown = choices
+        shown[info.id] = visible == info.ready ? nil : visible
+        saveCards(order: cards.map(\.id), shown: shown)
+    }
+
+    private func item(_ title: String, enabled: Bool = true, _ action: @escaping () -> Void) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: enabled ? #selector(runMenuAction(_:)) : nil, keyEquivalent: "")
+        item.target = self
+        item.representedObject = action
+        return item
+    }
+
+    @objc private func runMenuAction(_ sender: NSMenuItem) { (sender.representedObject as? () -> Void)?() }
+
+    private func contextMenu(for info: CardInfo) -> NSMenu {
+        let visible = cards.filter(\.visible).map(\.id)
+        let menu = NSMenu()
+        guard let index = visible.firstIndex(of: info.id) else { return menu }
+        func move(_ offset: Int) -> () -> Void {
+            { [weak self] in
+                var order = visible
+                order.swapAt(index, index + offset)
+                self?.saveOrder(order)
+            }
+        }
+        menu.addItem(item("Move back", enabled: index > 0, move(-1)))
+        menu.addItem(item("Move forward", enabled: index < visible.count - 1, move(1)))
+        menu.addItem(.separator())
+        menu.addItem(item("Hide \(info.service)") { [weak self] in self?.setVisible(info, false) })
+        return menu
+    }
+
+    @objc func showCardsMenu(_ sender: NSView) {
+        let menu = NSMenu()
+        for info in cards {
+            let entry = item(info.service + (info.missing.map { " (\($0))" } ?? "")) { [weak self] in self?.setVisible(info, !info.visible) }
+            entry.state = info.visible ? .on : .off
+            menu.addItem(entry)
+        }
+        menu.addItem(.separator())
+        menu.addItem(item("Show available services only", enabled: cards.contains { !$0.automatic }) { [weak self] in
+            guard let self else { return }
+            self.saveCards(order: self.cards.map(\.id), shown: [:])
+        })
+        menu.addItem(item("Drag a card to move it", enabled: false) {})
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 4 : -4), in: sender)
     }
 
     private func sinceText(_ value: String) -> String {
@@ -130,113 +278,127 @@ final class UsageOverview: NSView {
         return rows
     }
 
-    private func card(_ row: [String: Any], activity: [[String: Any]], frame: NSRect) -> NSView {
-        let name = row["name"] as? String ?? "Service"
-        let result = Surface(frame: frame)
-        let content = FlippedView(frame: result.bounds.insetBy(dx: 14, dy: 12))
+    private func card(_ info: CardInfo, _ row: [String: Any], activity: [[String: Any]], frame: NSRect) -> CardView {
+        let name = info.service
+        let result = CardView(id: info.id, frame: frame)
+        let content = FlippedView(frame: result.bounds.insetBy(dx: 14, dy: 10))
         result.addSubview(content)
         let width = content.bounds.width
-        let (symbol, tint) = styles[name] ?? ("circle.grid.2x2", NSColor.secondaryLabelColor)
-        content.addSubview(IconTile(symbol: symbol, tint: tint, label: name))
+        content.addSubview(IconTile(symbol: info.symbol, tint: info.tint, label: name))
         let title = Design.label(name, size: 14, weight: .semibold)
         title.frame = NSRect(x: 35, y: 4, width: width - 35, height: 18)
         content.addSubview(title)
-        if let provider = ["Claude": "claude", "Codex": "codex"][name] { accountButton(provider, in: content) }
-
         figures(row, width: width, in: content)
-        cacheLine(row, x: 0, y: 82, width: width, in: content)
-        if name == "Claude" || name == "Codex" {
-            let limits = row["limits"] as? [[String: Any]] ?? []
-            let usual = ["5-hour limit", "7-day limit"]
-            let reported = limits.compactMap { $0["label"] as? String }
-            let labels = reported.allSatisfy(usual.contains) ? usual : Array(reported.prefix(2))
-            for (index, label) in labels.enumerated() {
-                let item = limits.first { $0["label"] as? String == label }
-                let percent = item?["usedPercent"] as? Double
-                let known = item?["resetUnknown"] as? Bool != true
-                let reset = known ? (item?["resetAt"] as? Double).map { ", resets " + resetFormatter.string(from: Date(timeIntervalSince1970: $0)) } ?? "" : ""
-                let color: NSColor = (percent ?? 0) >= 90 ? Design.critical : (percent ?? 0) >= 75 ? Design.warning : .systemBlue
-                meterLine(label + reset, percent.map { "\(percentText($0 / 100)) used" }, (percent ?? 0) / 100, color, alert: (percent ?? 0) >= 90, y: 110 + Double(index) * 28, in: content)
-            }
-        } else if name == "DeepSeek" {
-            line("Balance", clean(row["quota"] as? String) ?? "No data yet", y: 110, in: content)
-            line("Limits", "None, prepaid", color: .secondaryLabelColor, y: 130, in: content)
-        } else if poolServices.contains(name) {
-            poolLines(in: content)
-        } else {
-            line("Limits", "No data yet", color: .secondaryLabelColor, y: 110, in: content)
+        cacheLine(row, y: 78, width: width, in: content)
+        switch info.kind {
+        case "subscription":
+            accountButton(info.id, in: content)
+            if info.ready { limitLines(row, in: content) }
+            else { line("Account", "Not signed in", color: .secondaryLabelColor, y: 104, in: content) }
+        case "pool": poolLines(in: content)
+        case "local": ollamaLines(in: content)
+        default:
+            if !info.ready { keyButton(info, in: content) }
+            line("Balance", info.ready ? clean(row["quota"] as? String) ?? "No data yet" : "No API key saved", color: info.ready ? .labelColor : .secondaryLabelColor, y: 104, in: content)
+            line("Limits", "None, prepaid", color: .secondaryLabelColor, y: 124, in: content)
         }
-
-        let names = name == "Codex with Pool" ? poolServices : [activityService(for: name)]
+        let names = info.kind == "pool" ? poolServices : [activityService(for: name)]
         let events = activity.filter { names.contains($0["service"] as? String ?? "") }
-        let bottom = content.bounds.height
+        lastRequest(events, kind: info.kind, in: content)
+        if !events.isEmpty { result.toolTip = history(events, name: name) }
+        return result
+    }
+
+    private func limitLines(_ row: [String: Any], in content: NSView) {
+        let limits = row["limits"] as? [[String: Any]] ?? []
+        let usual = ["5-hour limit", "7-day limit"]
+        let reported = limits.compactMap { $0["label"] as? String }
+        let labels = reported.allSatisfy(usual.contains) ? usual : Array(reported.prefix(2))
+        for (index, label) in labels.enumerated() {
+            let item = limits.first { $0["label"] as? String == label }
+            let percent = item?["usedPercent"] as? Double
+            let known = item?["resetUnknown"] as? Bool != true
+            let reset = known ? (item?["resetAt"] as? Double).map { ", resets " + resetFormatter.string(from: Date(timeIntervalSince1970: $0)) } ?? "" : ""
+            meterLine(label + reset, percent.map { "\(percentText($0 / 100)) used" }, (percent ?? 0) / 100, loadColor(percent ?? 0) ?? .systemBlue, alert: (percent ?? 0) >= 90, y: 104 + Double(index) * 26, in: content)
+        }
+    }
+
+    private func loadColor(_ percent: Double) -> NSColor? { percent >= 90 ? Design.critical : percent >= 75 ? Design.warning : nil }
+
+    private func lastRequest(_ events: [[String: Any]], kind: String, in content: NSView) {
+        let bottom = content.bounds.height, width = content.bounds.width
         guard let latest = events.first else {
             let empty = Design.label("No recent requests", size: 11, color: .secondaryLabelColor)
             empty.frame = NSRect(x: -2, y: bottom - 15, width: width, height: 15)
             content.addSubview(empty)
-            return result
+            return
         }
         let actual = clean(latest["actual_model"] as? String)
         let model = actual ?? clean(latest["requested_model"] as? String).map { "\($0) (not confirmed)" } ?? "Unknown model"
         let failed = latest["error"] as? Bool == true
         let duration = number(latest["duration_ms"]).map { String(format: "%.1f s", Double($0) / 1000) }
-        let divider = Divider(frame: NSRect(x: 0, y: bottom - 39, width: width, height: 1))
-        content.addSubview(divider)
+        content.addSubview(Divider(frame: NSRect(x: 0, y: bottom - 36, width: width, height: 1)))
         let headline = Design.label("Last request: \(model)", size: 11, weight: .medium)
-        headline.frame = NSRect(x: -2, y: bottom - 31, width: width - 110, height: 15)
+        headline.frame = NSRect(x: -2, y: bottom - 30, width: width - 110, height: 15)
         content.addSubview(headline)
         let state = Design.label([failed ? "Failed" : nil, duration].compactMap { $0 }.joined(separator: " after "), size: 11, color: failed ? Design.warning : .secondaryLabelColor, digits: true)
         state.alignment = .right
-        state.frame = NSRect(x: width - 108, y: bottom - 31, width: 110, height: 15)
+        state.frame = NSRect(x: width - 108, y: bottom - 30, width: 110, height: 15)
         content.addSubview(state)
         var notes: [String] = []
-        if name == "Codex with Pool" {
+        if kind == "pool" {
             let started = number(latest["workers_started"]) ?? 0
             notes.append(started == 0 ? "No Luna workers" : "\(number(latest["workers_completed"]) ?? 0) of \(started) Luna workers succeeded")
+        }
+        if kind == "local", !failed, let output = number(latest["output"]), let time = number(latest["duration_ms"]), output > 0, time > 0 {
+            notes.append(String(format: "%.1f tokens/s overall", Double(output) * 1000 / Double(time)))
         }
         if let cached = cachedText(latest) { notes.append(cached) }
         if notes.isEmpty { notes.append("No cache data") }
         let note = Design.label(notes.joined(separator: ". "), size: 11, color: ["missed", "unreported"].contains(latest["cache"] as? String ?? "") ? Design.critical : .secondaryLabelColor)
         note.frame = NSRect(x: -2, y: bottom - 15, width: width, height: 15)
         content.addSubview(note)
-        result.toolTip = history(events, name: name)
-        return result
     }
 
-    private func ollamaCard(_ row: [String: Any], activity: [[String: Any]], frame: NSRect) -> NSView {
-        let result = Surface(frame: frame)
-        let content = FlippedView(frame: result.bounds.insetBy(dx: 14, dy: 12))
-        result.addSubview(content)
-        let half = (canvasSize.width - 12) / 2
-        let width = half - 28, right = half + 12
-        content.addSubview(IconTile(symbol: "laptopcomputer", tint: .systemGreen, label: "Ollama"))
-        let title = Design.label("Ollama", size: 14, weight: .semibold)
-        title.frame = NSRect(x: 35, y: 4, width: 90, height: 18)
-        content.addSubview(title)
+    private func ollamaLines(in content: NSView) {
         let running = ollama["running"] as? Bool == true
-        let enabled = ollama["enabled"] as? Bool != false
-        let state = Design.label(!enabled ? "Turned off in Select models" : running ? "Running on this Mac" : "Stopped", size: 11, color: .secondaryLabelColor)
+        let state = Design.label(ollama["enabled"] as? Bool == false ? "Turned off in Select models" : running ? "Running on this Mac" : "Stopped", size: 11, color: .secondaryLabelColor)
         state.alignment = .right
-        state.frame = NSRect(x: 130, y: 6, width: width - 128, height: 15)
+        state.frame = NSRect(x: 110, y: 6, width: content.bounds.width - 108, height: 15)
         content.addSubview(state)
-        figures(row, width: width, in: content)
-        cacheLine(row, x: right, y: 4, width: width, in: content)
-        let loaded = (ollama["models"] as? [[String: Any]] ?? []).filter { $0["loaded"] as? Bool == true }
-        let memory = loaded.compactMap { model -> String? in
-            guard let name = model["name"] as? String, let size = model["size"] as? Double else { return nil }
-            return "\(name), \(String(format: "%.1f GB", size / 1e9))"
-        }.joined(separator: "; ")
-        line("In memory", memory.isEmpty ? "No model" : memory, color: memory.isEmpty ? .secondaryLabelColor : .labelColor, x: right, y: 36, width: width, in: content)
-        let events = activity.filter { $0["service"] as? String == "Ollama" }
-        guard let latest = events.first else {
-            line("Last request", "None yet", color: .secondaryLabelColor, x: right, y: 57, width: width, in: content)
-            return result
+        guard running else {
+            line("Loaded model", "None", color: .secondaryLabelColor, y: 104, in: content)
+            return
         }
-        let failed = latest["error"] as? Bool == true
-        let duration = number(latest["duration_ms"]).map { String(format: "%.1f s", Double($0) / 1000) } ?? ""
-        line("Last request", "\(clean(latest["requested_model"] as? String) ?? "Unknown model"), \(failed ? "failed after " : "")\(duration)", color: failed ? Design.warning : .labelColor, x: right, y: 57, width: width, in: content)
-        result.toolTip = history(events, name: "Ollama")
-        return result
+        let machine = ollama["machine"] as? [String: Any] ?? [:]
+        let loaded = (ollama["models"] as? [[String: Any]] ?? []).filter { $0["loaded"] as? Bool == true }
+        let used = loaded.compactMap { $0["size"] as? Double }.reduce(0, +)
+        let total = machine["memory"] as? Double ?? 0
+        let names = loaded.compactMap { $0["name"] as? String }.joined(separator: ", ")
+        let share = total > 0 ? used / total : 0
+        let amount = String(format: "%.1f", used / 1_073_741_824) + (total > 0 ? String(format: " of %.0f GB", total / 1_073_741_824) : " GB")
+        meterLine(names.isEmpty ? "Memory, no model loaded" : names, amount, share, loadColor(share * 100) ?? .systemGreen, alert: share >= 0.9, y: 104, in: content)
+        let gpu = number(machine["gpu"])
+        let cpu = (machine["cpu"] as? Double).map { ", Ollama CPU \(String(format: "%.0f", $0))%" } ?? ""
+        meterLine("GPU of this Mac" + cpu, gpu.map { "\($0)%" }, Double(gpu ?? 0) / 100, .systemGreen, alert: false, y: 130, in: content)
+            .toolTip = "GPU load covers all apps on this Mac. The CPU value covers only Ollama, as a share of all cores."
+    }
+
+    private func keyButton(_ info: CardInfo, in content: NSView) {
+        let button = NSButton(title: "Add API key", target: self, action: #selector(addKey(_:)))
+        button.identifier = .init(info.id)
+        button.controlSize = .small
+        button.font = .systemFont(ofSize: 11)
+        button.bezelStyle = .rounded
+        button.setAccessibilityLabel("Add \(info.service) API key")
+        button.sizeToFit()
+        button.setFrameOrigin(NSPoint(x: content.bounds.width - button.frame.width + 4, y: 2))
+        content.addSubview(button)
+    }
+
+    @objc private func addKey(_ sender: NSButton) {
+        guard let info = cards.first(where: { $0.id == sender.identifier?.rawValue }) else { return }
+        onKeyAction?(info.id, info.service)
     }
 
     private func figures(_ row: [String: Any], width: Double, in content: NSView) {
@@ -255,11 +417,11 @@ final class UsageOverview: NSView {
         }
     }
 
-    private func cacheLine(_ row: [String: Any], x: Double, y: Double, width: Double, in content: NSView) {
+    private func cacheLine(_ row: [String: Any], y: Double, width: Double, in content: NSView) {
         let misses = number(row["cache_misses"]) ?? 0
         let cached = share(row["cached"], of: row["cache_input"])
         let cacheText = cached.map { misses > 0 ? "\($0)%, ignored \(misses)×" : "\($0)%" }
-        meterLine("Input from cache", cacheText, Double(cached ?? 0) / 100, misses > 0 ? Design.critical : .systemTeal, alert: misses > 0, x: x, y: y, width: width, in: content)
+        meterLine("Input from cache", cacheText, Double(cached ?? 0) / 100, misses > 0 ? Design.critical : .systemTeal, alert: misses > 0, y: y, width: width, in: content)
             .toolTip = "Share of the input that the service reused instead of reading it again. The first request of a chat always counts as 0%."
     }
 
@@ -322,13 +484,13 @@ final class UsageOverview: NSView {
     /// The most common window gets a meter, up to two others a text line. The tooltip lists all of them.
     private func poolLines(in content: NSView) {
         guard poolInstalled else {
-            line("Needs CodexPool, an extra tool", "Not public yet", color: .secondaryLabelColor, y: 110, in: content)
-            line("All other services work without it.", "", y: 130, in: content)
+            line("Needs CodexPool, an extra tool", "Not public yet", color: .secondaryLabelColor, y: 104, in: content)
+            line("All other services work without it.", "", y: 124, in: content)
             return
         }
         let groups = poolLimits?["groups"] as? [[String: Any]] ?? []
         guard !groups.isEmpty else {
-            line("Limits", "No data yet", color: .secondaryLabelColor, y: 110, in: content)
+            line("Limits", "No data yet", color: .secondaryLabelColor, y: 104, in: content)
             return
         }
         let workers = number(poolLimits?["workers"]) ?? 0
@@ -342,9 +504,9 @@ final class UsageOverview: NSView {
             let used = (count > 1 ? "avg. " : "") + "\(Int(percent))% used"
             details.append("\(name): \(used), \(count) of \(workers) workers" + (reset.map { ", next reset " + resetFormatter.string(from: $0) } ?? ""))
             let label = "\(name), \(count) of \(workers) workers" + (reset.map { ", next reset " + dayFormatter.string(from: $0) } ?? "")
-            let color: NSColor? = percent >= 90 ? Design.critical : percent >= 75 ? Design.warning : nil
-            if index == 0 { meterLine(label, used, percent / 100, color ?? .systemBlue, alert: percent >= 90, y: 110, in: content) }
-            else if index < 3 { line(label, used, color: color ?? .labelColor, y: 121 + Double(index) * 15, in: content) }
+            let color = loadColor(percent)
+            if index == 0 { meterLine(label, used, percent / 100, color ?? .systemBlue, alert: percent >= 90, y: 104, in: content) }
+            else if index < 3 { line(label, used, color: color ?? .labelColor, y: 115 + Double(index) * 14, in: content) }
         }
         let tip = details.joined(separator: "\n") + "\nPercentages are averages across the workers in each group. A reset applies to one or more of them, not to the whole pool."
         content.subviews.dropFirst(existing).forEach { $0.toolTip = tip }

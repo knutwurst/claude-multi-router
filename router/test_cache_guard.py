@@ -104,7 +104,7 @@ class ProviderCacheTests(unittest.TestCase):
         for context in contexts:
             context.__enter__()
             self.addCleanup(context.__exit__, None, None, None)
-        r.update_config(lambda c: c.update(gateway_token='t', deepseek_key='k', all_models=list(routes), all_routes=routes))
+        r.update_config(lambda c: c.update(gateway_token='t', deepseek_key='k', kimi_key='k', all_models=list(routes), all_routes=routes))
 
     def answer(self, request, **_):
         body = json.loads(request.data)

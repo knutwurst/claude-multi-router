@@ -72,9 +72,9 @@ class BackendTests(unittest.TestCase):
                 def __exit__(self, *args): pass
                 def read(self): return b'{"data":[{"id":"deepseek-chat"},{"id":"deepseek-reasoner"}]}'
             with patch.object(r.urllib.request, 'urlopen', return_value=Response()) as urlopen:
-                self.assertEqual(r.deepseek_models(), ['deepseek-chat', 'deepseek-reasoner'])
+                self.assertEqual(r.api_models(), ['deepseek-chat', 'deepseek-reasoner'])
                 self.assertEqual(urlopen.call_args.args[0].full_url, 'https://api.deepseek.com/models')
-                r.choose_deepseek('deepseek-reasoner')
+                r.choose_model('deepseek', 'deepseek-reasoner')
             self.assertEqual(r.selected_model(), 'deepseek-reasoner')
             cli_env=dict(os.environ,HOME=str(state))
             config=state/'Library/Application Support/Claude Multi Router/config.json'

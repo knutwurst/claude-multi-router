@@ -27,7 +27,7 @@ class VisibilityTests(unittest.TestCase):
         self.claude = stack.enter_context(patch.object(r, 'claude_ready', return_value='pro'))
         stack.enter_context(patch.object(r, 'hybrid_models', return_value={'models': ['gpt-a-sol', 'gpt-b-luna'], 'selected': 'gpt-a-sol'}))
         stack.enter_context(patch.object(r, '_claude_cached_models', return_value=['claude-opus-9', 'claude-haiku-9']))
-        stack.enter_context(patch.object(r, 'deepseek_models', return_value=['deepseek-flash']))
+        stack.enter_context(patch.object(r, 'api_models', return_value=['deepseek-flash']))
 
     def routes(self):
         c = r.config()

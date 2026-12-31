@@ -3,21 +3,21 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from api_providers import API_PROVIDERS
+
 
 FIELDS = {
     'codex_binary': 'file', 'codex_home': 'directory', 'codex_temp_dir': 'temporary',
     'claude_binary': 'file', 'claude_config_dir': 'directory', 'claude_temp_dir': 'temporary',
     'pool_binary': 'file', 'pool_root': 'directory', 'pool_temp_dir': 'temporary',
-    'deepseek_endpoint': 'url',
+    **{provider + '_endpoint': 'url' for provider in API_PROVIDERS},
     'ollama_binary': 'file', 'ollama_models': 'directory', 'ollama_endpoint': 'url',
 }
-DEEPSEEK_DEFAULT = 'https://api.deepseek.com'
 OLLAMA_DEFAULT = 'http://127.0.0.1:11434'
 
 
-def origin(value, local=False):
-    key = 'ollama_endpoint' if local else 'deepseek_endpoint'
-    example = OLLAMA_DEFAULT if local else DEEPSEEK_DEFAULT
+def origin(value, local=False, key='ollama_endpoint'):
+    example = OLLAMA_DEFAULT if local else API_PROVIDERS[key.removesuffix('_endpoint')].endpoint
     error = ValueError(f'{key}: Enter an address like {example}, without a path, credentials or query.')
     if not isinstance(value, str) or any(x.isspace() or ord(x) < 32 or x in '?#' or ord(x) == 92 for x in value):
         raise error
@@ -53,7 +53,7 @@ def validate(changes):
         if not isinstance(value, str):
             raise ValueError(f'{key}: Enter a path or address.')
         if kind == 'url':
-            out[key] = origin(value, local=key == 'ollama_endpoint')
+            out[key] = origin(value, local=key == 'ollama_endpoint', key=key)
             continue
         path = Path(value).expanduser()
         if not path.is_absolute():

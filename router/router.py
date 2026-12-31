@@ -6,6 +6,7 @@ import urllib.request,urllib.error,urllib.parse
 from sessions import CATALOGS,CODEX_CONFIG,CODEX_INSTRUCTIONS,REPAIR,SESSIONS,BadReply,RequestTooLarge,SessionUnavailable,TurnFailed,Thread,ClaudeThread,image_files,parse_object
 from cache_guard import CacheGuard,CacheIgnored
 import ollama
+from api_providers import API_PROVIDERS
 import provider_paths as paths
 GUARD=CacheGuard()
 STATE=Path(os.environ.get('CLAUDE_MULTI_ROUTER_HOME') or Path.home()/'Library/Application Support/Claude Multi Router').expanduser().resolve()
@@ -65,7 +66,7 @@ def _config_transaction(change=None):
             legacy=safe(STATE/'token')
             profile_path=safe(STATE/'profile')
             profile=profile_path.read_text().strip() if profile_path.exists() else 'pro'
-            if profile not in ('pro','deepseek','codex','claude','all','hybrid'):profile='pro'
+            if profile not in ('pro','codex','claude','all','hybrid',*API_PROVIDERS):profile='pro'
             c={'gateway_token':legacy.read_text().strip() if legacy.exists() else '', 'profile':profile}
         else:
             c=read(CONFIG)
@@ -119,8 +120,9 @@ def save_provider_paths(changes):
             else:updated[key]=value
         if any(updated.get(key)!=current.get(key) for key in ('ollama_binary','ollama_models','ollama_endpoint')) and ollama.managed_pid(STATE):
             raise ValueError('Stop the Router-managed Ollama server before changing its paths or address.')
-        if updated.get('deepseek_endpoint',paths.DEEPSEEK_DEFAULT)!=current.get('deepseek_endpoint',paths.DEEPSEEK_DEFAULT):
-            for key in ('deepseek_model','deepseek_models'):c.pop(key,None)
+        for provider,spec in API_PROVIDERS.items():
+            if updated.get(provider+'_endpoint',spec.endpoint)!=current.get(provider+'_endpoint',spec.endpoint):
+                for key in ('_model','_models'):c.pop(provider+key,None)
         c['settings']['provider_paths']=updated
     update_config(save)
     if 'ollama_endpoint' in validated:sync_plugin_config()
@@ -134,7 +136,7 @@ def describe_provider_paths():
         'codex_binary':executable(codex_binary),'codex_home':str(_codex_home()),
         'claude_binary':executable(claude_binary),'claude_config_dir':_claude_env().get('CLAUDE_CONFIG_DIR') or str(Path.home()/'.claude'),
         'pool_binary':executable(pool_binary),'pool_root':str(pool_root()),
-        'deepseek_endpoint':deepseek_target(config())[0],
+        **{provider+'_endpoint':api_target(provider,config())[0] for provider in API_PROVIDERS},
         'ollama_binary':executable(ollama.binary_path),'ollama_endpoint':ollama.base_url(),
         'ollama_models':ollama.server_env().get('OLLAMA_MODELS') or str(Path.home()/'.ollama/models'),
     }
@@ -183,7 +185,8 @@ def config():
     return _config_transaction()
 def update_config(change):
     _config_transaction(change)
-SERVICE_NAMES=('Claude Pro','Codex','Codex with Pool','Pool only','DeepSeek','Codex Pool','Claude Code','Ollama')
+API_LABELS=tuple(spec.label for spec in API_PROVIDERS.values())
+SERVICE_NAMES=('Claude Pro','Codex','Codex with Pool','Pool only',*API_LABELS,'Codex Pool','Claude Code','Ollama')
 def _empty_usage():
     return {'requests':0,'errors':0,'input':None,'output':None,'measured':0,'quota':None,'limits':[],'cached':0,'cache_input':0,'cache_misses':0}
 def _usage_services(c):
@@ -206,7 +209,7 @@ def _record_usage(name,error=False,usage=None,limits=None,activity=None):
         clean_activity={}
         for key in ('service','requested_model','actual_model'):
             value=activity.get(key)
-            if key=='service' and value in ('Claude Code','Codex','Codex with Pool','Pool only','DeepSeek','Ollama'):clean_activity[key]=value
+            if key=='service' and value in ('Claude Code','Codex','Codex with Pool','Pool only','Ollama',*API_LABELS):clean_activity[key]=value
             elif key!='service' and isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',value):clean_activity[key]=value
         for key in ('workers_started','workers_completed','duration_ms','timestamp','input','output','cached'):
             if type(activity.get(key)) is int and activity[key]>=0:clean_activity[key]=activity[key]
@@ -240,8 +243,44 @@ def record_ollama(data):
     activity=dict(counts,service='Ollama',requested_model=data['model'],actual_model=None if data['error'] else data['model'],timestamp=int(time.time()),error=data['error'],cache=data.get('cache') if data.get('cache') in ('new','hit','missed') else None)
     _record_usage('Ollama',error=data['error'],usage=usage,activity=activity)
 def stats_data():
-    c=config()
-    return {**usage_data(),'ollama':{**ollama.status(ollama.keep_minutes(c.get('ollama_keep'))),'enabled':'ollama' not in visibility(c)['hidden_providers']}}
+    c=config();data=usage_data();state=ollama.status(ollama.keep_minutes(c.get('ollama_keep')))
+    if state['running'] and any(x['id']=='ollama' and x['visible'] for x in data['cards']):state['machine']=ollama.machine()
+    return {**data,'ollama':{**state,'enabled':'ollama' not in visibility(c)['hidden_providers']}}
+CARDS=(('claude','Claude','subscription'),('codex','Codex','subscription'),('pool','Codex with Pool','pool'),*((provider,spec.label,'api') for provider,spec in API_PROVIDERS.items()),('ollama','Ollama','local'))
+CARD_IDS=tuple(x[0] for x in CARDS)
+def _card_settings(c):
+    stored=c.get('cards') if isinstance(c.get('cards'),dict) else {}
+    order=stored.get('order') if isinstance(stored.get('order'),list) else []
+    shown=stored.get('shown') if isinstance(stored.get('shown'),dict) else {}
+    order=list(dict.fromkeys(x for x in order if x in CARD_IDS))
+    for index,card in enumerate(CARD_IDS):
+        if card in order:continue
+        before=next((x for x in reversed(CARD_IDS[:index]) if x in order),None)
+        order.insert(order.index(before)+1 if before else 0,card)
+    return {'order':order,'shown':{x:shown[x] for x in CARD_IDS if type(shown.get(x)) is bool}}
+def _card_ready(card,c):
+    if card in ACCOUNT_PROVIDERS:
+        signed=c.get('signed_in')
+        return not isinstance(signed,dict) or signed.get(card) is not False
+    if card=='pool':return pool_installed()
+    if card in API_PROVIDERS:return has_key(card)
+    try:return bool(ollama.binary_path())
+    except ValueError:return False
+def cards(c):
+    settings=_card_settings(c);known={x[0]:x for x in CARDS};rows=[]
+    for card in settings['order']:
+        _,service,kind=known[card];ready=_card_ready(card,c)
+        row={'id':card,'service':service,'kind':kind,'ready':ready,'visible':settings['shown'].get(card,ready),'automatic':card not in settings['shown']}
+        if kind=='api':row.update(symbol=API_PROVIDERS[card].symbol,color=API_PROVIDERS[card].color)
+        rows.append(row)
+    return rows
+def set_cards(data):
+    if not isinstance(data,dict) or set(data)!={'order','shown'}:raise ValueError('Invalid card settings.')
+    order,shown=data['order'],data['shown']
+    if not isinstance(order,list) or any(x not in CARD_IDS for x in order) or len(set(order))!=len(order):raise ValueError('Invalid card settings.')
+    if not isinstance(shown,dict) or any(x not in CARD_IDS or type(v) is not bool for x,v in shown.items()):raise ValueError('Invalid card settings.')
+    update_config(lambda c:c.update(cards={'order':order,'shown':shown}))
+    return stats_data()
 def reset_usage():
     def reset(c):
         rows=_usage_services(c)
@@ -259,24 +298,27 @@ def usage_data():
     pool_data=None
     if isinstance(pool,dict) and _finite_number(pool.get('checked')) and time.time()-pool['checked']<=3600 and type(pool.get('workers')) is int and pool['workers']>=0 and isinstance(pool.get('windows'),list):
         pool_data={'checked':pool['checked'],'workers':pool['workers'],'groups':_pool_groups(pool)}
-    return {'accounts':known,'since':c.get('usage_since') or datetime.date.today().isoformat(),'services':_usage_services(c),'activity':activity if isinstance(activity,list) else [],'pool_limits':pool_data,'pool_installed':pool_installed()}
+    return {'cards':cards(c),'accounts':known,'since':c.get('usage_since') or datetime.date.today().isoformat(),'services':_usage_services(c),'activity':activity if isinstance(activity,list) else [],'pool_limits':pool_data,'pool_installed':pool_installed()}
 def refresh_usage():
-    c=config();origin,key=deepseek_target(c)
-    if key and origin==paths.DEEPSEEK_DEFAULT:
-        req=urllib.request.Request(origin+'/user/balance',headers={'Authorization':'Bearer '+key})
-        with deepseek_open(origin,req,timeout=30) as res:data=json.loads(res.read())
-        infos=data.get('balance_infos') if isinstance(data,dict) else None
-        if isinstance(infos,list):
-            clean=[{'currency':x['currency'],'total_balance':x['total_balance']} for x in infos if isinstance(x,dict) and isinstance(x.get('currency'),str) and isinstance(x.get('total_balance'),str)]
-            quota=', '.join(f"{x['total_balance']} {x['currency']}" for x in clean) if clean else None
-            def save_quota(c):
-                stats=c.get('usage')
-                if not isinstance(stats,dict):stats={};c['usage']=stats
-                row=stats.get('DeepSeek')
-                if not isinstance(row,dict):row=_empty_usage();stats['DeepSeek']=row
-                row['quota']=quota
-            update_config(save_quota)
-    return refresh_limits(manual=True)
+    errors=[]
+    for provider,spec in API_PROVIDERS.items():
+        try:_refresh_balance(provider,spec)
+        except (OSError,ValueError,AttributeError) as ex:errors.append(f'Could not load the {spec.label} balance: {ex}')
+    data=refresh_limits(manual=True)
+    if errors:raise ValueError(' '.join(errors))
+    return data
+def _refresh_balance(provider,spec):
+    origin,key=api_target(provider,config())
+    if not key or origin!=spec.endpoint:return
+    req=urllib.request.Request(origin+spec.balance_path,headers={'Authorization':'Bearer '+key})
+    with api_open(provider,origin,req,timeout=30) as res:quota=spec.balance(json.loads(res.read()))
+    def save(c):
+        stats=c.get('usage')
+        if not isinstance(stats,dict):stats={};c['usage']=stats
+        row=stats.get(spec.label)
+        if not isinstance(row,dict):row=_empty_usage();stats[spec.label]=row
+        row['quota']=quota
+    update_config(save)
 def _merge_usage(target,value):
     if not isinstance(target,dict) or not isinstance(value,dict):return
     if isinstance(value.get('actual_model'),str) and value['actual_model']:target['actual_model']=value['actual_model']
@@ -336,44 +378,45 @@ def _run_json_usage(args,**kw):
         if isinstance(model,str) and model:actual_model=model
     if actual_model:total['actual_model']=actual_model
     return p,total
-def deepseek_target(c):
-    origin=paths.origin(provider_paths(c).get('deepseek_endpoint',paths.DEEPSEEK_DEFAULT))
-    key=c.get('deepseek_key','') if origin==paths.DEEPSEEK_DEFAULT else (c.get('deepseek_endpoint_keys') or {}).get(origin,'')
+def api_target(provider,c):
+    spec=API_PROVIDERS[provider];name=provider+'_endpoint'
+    origin=paths.origin(provider_paths(c).get(name,spec.endpoint),key=name)
+    key=c.get(provider+'_key','') if origin==spec.endpoint else (c.get(provider+'_endpoint_keys') or {}).get(origin,'')
     return origin,key.strip()
 
 class NoProviderRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
-def deepseek_open(origin,request,timeout):
-    if origin==paths.DEEPSEEK_DEFAULT:return urllib.request.urlopen(request,timeout=timeout)
+def api_open(provider,origin,request,timeout):
+    if origin==API_PROVIDERS[provider].endpoint:return urllib.request.urlopen(request,timeout=timeout)
     return urllib.request.build_opener(NoProviderRedirect()).open(request,timeout=timeout)
 
-def has_key():
-    try:return bool(deepseek_target(config())[1])
+def missing_key(provider):return ValueError(API_PROVIDERS[provider].label+' key is missing. Save it in the app first.')
+def has_key(provider='deepseek'):
+    try:return bool(api_target(provider,config())[1])
     except (OSError,ValueError,TypeError,AttributeError):return False
-def selected_model():
-    try:return config().get('deepseek_model') or ''
+def selected_model(provider='deepseek'):
+    try:return config().get(provider+'_model') or ''
     except (OSError,ValueError,TypeError,AttributeError):return ''
-def deepseek_models():
-    origin,key=deepseek_target(config())
-    if not key:raise ValueError('DeepSeek key is missing. Save it in the app first.')
-    req=urllib.request.Request(origin+'/models',headers={'Authorization':'Bearer '+key})
+def api_models(provider='deepseek'):
+    spec=API_PROVIDERS[provider];origin,key=api_target(provider,config())
+    if not key:raise missing_key(provider)
+    req=urllib.request.Request(origin+spec.models_path,headers={'Authorization':'Bearer '+key})
     try:
-        with deepseek_open(origin,req,timeout=30) as res:data=json.loads(res.read())
-    except (urllib.error.URLError,TimeoutError,json.JSONDecodeError) as ex:raise ValueError('Could not load the DeepSeek model list: '+str(ex)) from ex
+        with api_open(provider,origin,req,timeout=30) as res:data=json.loads(res.read())
+    except (urllib.error.URLError,TimeoutError,json.JSONDecodeError) as ex:raise ValueError(f'Could not load the {spec.label} model list: {ex}') from ex
     rows=data.get('data',[]) if isinstance(data,dict) else []
-    ids=list(dict.fromkeys(x.get('id') for x in rows if isinstance(x,dict) and isinstance(x.get('id'),str) and x.get('id')))
-    if not ids:raise ValueError('DeepSeek returned no model IDs.')
+    ids=list(dict.fromkeys(x['id'] for x in rows if isinstance(x,dict) and isinstance(x.get('id'),str) and x['id'] and x['id'].startswith(spec.model_prefix)))
+    if not ids:raise ValueError(spec.label+' returned no model IDs.')
     def save(c):
-        if deepseek_target(c)[0]!=origin:raise ValueError('DeepSeek address changed. Refresh the model list again.')
-        selected=c.get('deepseek_model')
-        if selected not in ids:selected=ids[0]
-        c['deepseek_models']=ids;c['deepseek_model']=selected
+        if api_target(provider,c)[0]!=origin:raise ValueError(spec.label+' address changed. Refresh the model list again.')
+        if c.get(provider+'_model') not in ids:c[provider+'_model']=spec.default_model if spec.default_model in ids else ids[0]
+        c[provider+'_models']=ids
     update_config(save)
     return ids
-def choose_deepseek(model):
-    if not model or model not in deepseek_models():raise ValueError('Unknown DeepSeek model: '+str(model))
-    update_config(lambda c:c.update(deepseek_model=model))
+def choose_model(provider,model):
+    if not model or model not in api_models(provider):raise ValueError(f'Unknown {API_PROVIDERS[provider].label} model: {model}')
+    update_config(lambda c:c.update({provider+'_model':model}))
 def active_service():
     try:
         app=read(safe(DESKTOP_DIR/cfg))
@@ -396,21 +439,22 @@ def active_service():
             candidate=(local_config.get('settings') or {}).get('port',PORT)
             if type(candidate) is int and 1<=candidate<=65535:port=candidate
         if parsed.scheme!='http' or parsed.netloc!=f'127.0.0.1:{port}' or parsed.query or parsed.fragment:return 'Unknown'
-        return {'/deepseek':'DeepSeek','/codex':'Codex','/hybrid':'Codex with Pool','/pool':'Codex Pool','/claude':'Claude Code','/all':'All models'}.get(parsed.path,'Unknown')
+        return {**{'/'+provider:spec.label for provider,spec in API_PROVIDERS.items()},'/codex':'Codex','/hybrid':'Codex with Pool','/pool':'Codex Pool','/claude':'Claude Code','/all':'All models'}.get(parsed.path,'Unknown')
     except (OSError,ValueError,TypeError,AttributeError):pass
     return 'Unknown'
-def set_key():
-    key=sys.stdin.buffer.read().decode().strip()
-    if not key:raise ValueError('Empty DeepSeek key')
+def set_key(provider='deepseek'):
+    if provider not in API_PROVIDERS:raise ValueError('Unknown API service.')
+    label=API_PROVIDERS[provider].label;key=sys.stdin.buffer.read().decode().strip()
+    if not key:raise ValueError(f'Empty {label} key')
     def save(c):
-        origin,_=deepseek_target(c)
-        keys=c.setdefault('deepseek_endpoint_keys',{})
-        if origin==paths.DEEPSEEK_DEFAULT:
-            if key in keys.values():raise ValueError('Use a separate key for each DeepSeek address.')
-            c['deepseek_key']=key
+        origin,_=api_target(provider,c)
+        keys=c.setdefault(provider+'_endpoint_keys',{})
+        if origin==API_PROVIDERS[provider].endpoint:
+            if key in keys.values():raise ValueError(f'Use a separate key for each {label} address.')
+            c[provider+'_key']=key
         else:
-            if key==c.get('deepseek_key') or any(other!=origin and saved==key for other,saved in keys.items()):
-                raise ValueError('Use a separate key for each DeepSeek address.')
+            if key==c.get(provider+'_key') or any(other!=origin and saved==key for other,saved in keys.items()):
+                raise ValueError(f'Use a separate key for each {label} address.')
             keys[origin]=key
     update_config(save)
 def read(p):
@@ -426,19 +470,16 @@ def restore(folder):
         p=safe(profile_files()[3])
         if (folder/'3').exists():write(p,(folder/'3').read_bytes())
         else:p.unlink(missing_ok=True)
-def switch(mode,deepseek_model=None):
+def switch(mode,api_model=None):
     token=config().get('gateway_token') or init()
-    previous_deepseek_model=config().get('deepseek_model') if mode=='deepseek' else None
-    if mode=='deepseek' and not has_key():raise ValueError('DeepSeek key is missing. Save it in the app first.')
-    if mode in ('deepseek','all') and has_key():
-        try:available=deepseek_models()
-        except Exception:
-            if mode=='deepseek':raise
-            available=config().get('deepseek_models',[])
-        if mode=='all':update_config(lambda c:c.update(deepseek_models=available))
-        if mode=='deepseek' and deepseek_model is not None:
-            if deepseek_model not in available:raise ValueError('Unknown DeepSeek model: '+str(deepseek_model))
-            update_config(lambda c:c.update(deepseek_model=deepseek_model))
+    previous_model=config().get(mode+'_model') if mode in API_PROVIDERS else None
+    if mode in API_PROVIDERS:
+        if not has_key(mode):raise missing_key(mode)
+        available=api_models(mode)
+        if api_model is not None:
+            if api_model not in available:raise ValueError(f'Unknown {API_PROVIDERS[mode].label} model: {api_model}')
+            update_config(lambda c:c.update({mode+'_model':api_model}))
+    if mode=='all':_refresh_api_models()
     if mode in ('pool','hybrid'):pool_ready()
     if mode in ('codex','hybrid'):codex_ready()
     if mode=='claude':claude_ready()
@@ -463,28 +504,28 @@ def switch(mode,deepseek_model=None):
         folder=safe(STATE/'original')
         if not (folder/'done').exists():raise ValueError('No original configuration was saved')
         restore(folder);update_config(lambda c:c.update(profile='pro'));return
-    if mode not in ('pro','deepseek','codex','pool','hybrid','claude','all'):raise ValueError(mode)
+    if mode not in ('pro','codex','pool','hybrid','claude','all',*API_PROVIDERS):raise ValueError(mode)
     if mode!='pro':
         req=urllib.request.Request('http://127.0.0.1:%s/health'%router_port(),headers={'Authorization':'Bearer '+token})
         try:
             if urllib.request.urlopen(req,timeout=3).read()!=b'OK':raise ValueError('Gateway is unreachable')
         except Exception:
-            if mode=='deepseek':update_config(lambda c:c.update(deepseek_model=previous_deepseek_model))
+            if mode in API_PROVIDERS:update_config(lambda c:c.update({mode+'_model':previous_model}))
             raise
     folder=Path(tempfile.mkdtemp(dir=STATE)).resolve()
     for i,p in enumerate(paths):
         if p.exists():write(folder/str(i),p.read_bytes())
     write(folder/'done',b'')
     if not (STATE/'original').exists():folder.rename(STATE/'original');folder=STATE/'original'
-    label={'deepseek':'DeepSeek','codex':'Codex','pool':'Codex Pool','hybrid':'Codex with Pool','claude':'Claude Code','all':'All models'}[mode] if mode!='pro' else 'Claude Pro'
+    label={**dict((provider,spec.label) for provider,spec in API_PROVIDERS.items()),'codex':'Codex','pool':'Codex Pool','hybrid':'Codex with Pool','claude':'Claude Code','all':'All models'}[mode] if mode!='pro' else 'Claude Pro'
     model={'codex':'claude-sonnet-4-6','pool':'claude-sonnet-4-6','hybrid':'claude-sonnet-4-6','claude':'sonnet'}.get(mode)
     try:
         if mode!='pro':
-            models=[dict(name=x,labelOverride=x) for x in config().get('deepseek_models',[])] if mode=='deepseek' else [dict(name=model,labelOverride=label)]
+            models=[dict(name=x,labelOverride=x) for x in config().get(mode+'_models',[])] if mode in API_PROVIDERS else [dict(name=model,labelOverride=label)]
             if mode=='all':
                 models,routes=catalog
-            if mode=='deepseek':
-                selected=config().get('deepseek_model')
+            if mode in API_PROVIDERS:
+                selected=config().get(mode+'_model')
                 models.sort(key=lambda x:x['name']!=selected)
             dump(paths[3],dict(inferenceProvider='gateway',inferenceCredentialKind='static',inferenceGatewayBaseUrl=f'http://127.0.0.1:{router_port()}/{mode}',inferenceGatewayAuthScheme='bearer',inferenceGatewayApiKey=token,modelDiscoveryEnabled=False,inferenceModels=models,deploymentMode='3p'))
             m['appliedId']=ROUTER_PROFILE_ID
@@ -497,10 +538,10 @@ def switch(mode,deepseek_model=None):
         if mode=='all':_save_all_catalog(catalog)
     except Exception:
         restore(folder)
-        if mode=='deepseek':update_config(lambda c:c.update(deepseek_model=previous_deepseek_model))
+        if mode in API_PROVIDERS:update_config(lambda c:c.update({mode+'_model':previous_model}))
         raise
     if folder!=STATE/'original':shutil.rmtree(folder,ignore_errors=True)
-PROVIDERS=(('deepseek','DeepSeek'),('codex','Codex'),('pool','Codex with Pool'),('pool-only','Pool only'),('claude','Claude Code'))
+PROVIDERS=(*((provider,spec.label) for provider,spec in API_PROVIDERS.items()),('codex','Codex'),('pool','Codex with Pool'),('pool-only','Pool only'),('claude','Claude Code'))
 ROUTE_PROVIDERS=tuple(provider for provider,_ in PROVIDERS)
 def visibility(c=None):
     stored=(config() if c is None else c).get('visibility')
@@ -510,7 +551,8 @@ def _is_visible(hidden,provider,model):
     return provider not in hidden['hidden_providers'] and provider+':'+model not in hidden['hidden_models']
 def _discover_models(skip=()):
     found={provider:[] for provider,_ in PROVIDERS};plan=None
-    if 'deepseek' not in skip and has_key():found['deepseek']=list(config().get('deepseek_models',[]))
+    for provider in API_PROVIDERS:
+        if provider not in skip and has_key(provider):found[provider]=list(config().get(provider+'_models',[]))
     if not {'codex','pool','pool-only'}<=set(skip):
         try:codex_ready();models=hybrid_models()['models']
         except Exception:models=[]
@@ -597,7 +639,7 @@ def tier_catalog(models,routes):
     suffixes=('claude-haiku-4-5','claude-sonnet-4-6','claude-opus-4-6','claude-fable-5')
     aliases=dict(routes)
     ordered=[]
-    provider_rank={'deepseek':0,'codex':1,'pool':2,'pool-only':3,'claude':4}
+    provider_rank={provider:rank for rank,provider in enumerate(ROUTE_PROVIDERS)}
     family_rank={'pro':0,'flash':1,'astra':0,'sol':1,'terra':2,'luna':3,
                  'opus':1,'sonnet':2,'haiku':3,'fable':0}
     for i,item in enumerate(models):
@@ -613,25 +655,26 @@ def tier_catalog(models,routes):
                 raise ValueError('Ambiguous model route')
             item=dict(item,name=new)
         version=tuple(int(part) for part in re.findall(r'\d+',actual))
-        ordered.append(((provider_rank.get(provider,5),tier,tuple(-v for v in version)+(0,),i),item))
+        ordered.append(((provider_rank.get(provider,len(provider_rank)),tier,tuple(-v for v in version)+(0,),i),item))
     return [item for _,item in sorted(ordered,key=lambda row:row[0])],aliases
 
 def _save_all_catalog(catalog):
     models,routes=catalog
     update_config(lambda c:c.update(all_models=[x['name'] for x in models],all_routes=routes,all_labels={x['name']:x['labelOverride'] for x in models}))
+def _refresh_api_models():
+    for provider in API_PROVIDERS:
+        if not has_key(provider):continue
+        try:available=api_models(provider)
+        except Exception:continue
+        def save(c):
+            c[provider+'_models']=available
+            if c.get(provider+'_model') not in available:c[provider+'_model']=available[0]
+        update_config(save)
 def refresh_catalog():
-    current=active_service()
-    if current=='All models':
+    if active_service()=='All models':
         switch('all')
         return {'updated':True,'active':True}
-    if has_key():
-        try:
-            available=deepseek_models()
-            def save_models(c):
-                c['deepseek_models']=available
-                if available and c.get('deepseek_model') not in available:c['deepseek_model']=available[0]
-            update_config(save_models)
-        except Exception:pass
+    _refresh_api_models()
     _save_all_catalog(_all_catalog())
     return {'updated':True,'active':False}
 CLIENT_TOOLS_ONLY=tuple(x for key,value in {**CODEX_CONFIG,'developer_instructions':CODEX_INSTRUCTIONS}.items() for x in ('-c',key+'='+json.dumps(value)))
@@ -963,22 +1006,38 @@ def _pool_groups(snapshot):
         label=f'{int(days)}-day limit' if hours>24 and days.is_integer() else '24-hour limit' if hours==24 else f'{hours}-hour limit'
         result.append({'label':label,'usedPercent':sum(group['used'])/len(group['used']),'accounts':len(group['used']),'nextReset':min(group['resets']) if group['resets'] else None,'_hours':hours})
     return [{key:value for key,value in item.items() if key!='_hours'} for item in sorted(result,key=lambda item:(-item['accounts'],-item['_hours']))]
+def _signed_in(provider,account):
+    try:binary=codex_binary() if provider=='codex' else claude_binary()
+    except ValueError:return False
+    try:
+        if provider=='codex':return subprocess.run([binary,'login','status'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10,env=_codex_env(account)).returncode==0
+        result=subprocess.run([binary,'auth','status','--json'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10,env=_claude_env(account))
+        info=json.loads(result.stdout)
+    except (OSError,ValueError,subprocess.SubprocessError):return None
+    signed=info.get('loggedIn') if isinstance(info,dict) else None
+    return signed if type(signed) is bool else None
+def _store_sign_in(states):
+    current=config().get('signed_in')
+    current=current if isinstance(current,dict) else {}
+    if any(current.get(key)!=value for key,value in states.items()):
+        update_config(lambda c:c.update(signed_in={**current,**states}))
 def refresh_limits(manual=False,include_pool=True):
     selected={provider:accounts(provider)['selected'] for provider in ACCOUNT_PROVIDERS}
     def load(provider):
-        try:return provider,_account_status(provider,selected[provider])
-        except (OSError,ValueError,subprocess.SubprocessError):return provider,None
+        try:return provider,_account_status(provider,selected[provider]),True
+        except (OSError,ValueError,subprocess.SubprocessError):return provider,None,_signed_in(provider,selected[provider])
     pool_due=include_pool and (manual or time.time()-config().get('pool_limits_attempt',0)>=300)
     if pool_due:update_config(lambda c:c.update(pool_limits_attempt=int(time.time())))
     with ThreadPoolExecutor(max_workers=2) as executor:results=list(executor.map(load,ACCOUNT_PROVIDERS))
-    for provider,status in results:
+    for provider,status,_ in results:
         if status:_store_account(provider,selected[provider],*status)
+    _store_sign_in({provider:signed for provider,_,signed in results if signed is not None})
     if pool_due:_refresh_pool_limits()
     return usage_data()
 def select_account(provider,account):
     if provider not in ACCOUNT_PROVIDERS or account not in [x['id'] for x in accounts(provider)['items']]:raise ValueError('Unknown account.')
     identity,limits=_account_status(provider,account)
-    _store_account(provider,account,identity,limits,select=True)
+    _store_account(provider,account,identity,limits,select=True);_store_sign_in({provider:True})
     return usage_data()
 def add_account(provider):
     if provider not in ACCOUNT_PROVIDERS:raise ValueError('Unknown account service.')
@@ -990,7 +1049,7 @@ def add_account(provider):
         result=subprocess.run(command,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=300,env=env,cwd=home)
         if result.returncode:raise ValueError('Sign-in was cancelled or failed.')
         identity,limits=_account_status(provider,account)
-        _store_account(provider,account,identity,limits,select=True)
+        _store_account(provider,account,identity,limits,select=True);_store_sign_in({provider:True})
     except BaseException as error:
         shutil.rmtree(home,ignore_errors=True)
         if isinstance(error,subprocess.TimeoutExpired):raise ValueError('Sign-in was not completed within five minutes.') from error
@@ -1105,8 +1164,7 @@ def codex_reasoning_efforts(model):
         return result
     return []
 def model_reasoning_efforts(provider,model):
-    if provider=='deepseek' and model in ('deepseek-flash','deepseek-v4-pro','deepseek-v4-flash'):
-        return ['off','low','high','max']
+    if provider in API_PROVIDERS:return list(API_PROVIDERS[provider].efforts.get(model,()))
     return codex_reasoning_efforts(model) if provider in ('codex','pool','pool-only') else ['low','medium','high'] if provider=='claude' else []
 def set_hybrid_model(model_id):
     if not isinstance(model_id,str) or model_id not in hybrid_models()['models']:
@@ -1332,6 +1390,21 @@ class Handler(BaseHTTPRequestHandler):
                 if not b:break
                 self.wfile.write(b)
         else:self.wfile.write(data if isinstance(data,bytes) else json.dumps(data).encode())
+    def _forward(self,provider,model,body,effort,seen):
+        origin,key=api_target(provider,config())
+        if not key:raise missing_key(provider)
+        upstream=dict(body,model=model);_drop_billing_header(upstream)
+        API_PROVIDERS[provider].prepare(upstream,model,effort)
+        req=urllib.request.Request(origin+'/anthropic/v1/messages',json.dumps(upstream).encode(),{'Authorization':'Bearer '+key,'Content-Type':'application/json','anthropic-version':'2023-06-01'})
+        with api_open(provider,origin,req,timeout=240) as res:
+            mime=res.headers.get('Content-Type','application/json')
+            if 'event-stream' in mime:
+                tap=_UsageTap(res)
+                try:self.reply(200,tap,mime)
+                finally:seen.append(tap.usage)
+                if tap.stream_error or not tap.message_stopped:raise ConnectionError(API_PROVIDERS[provider].label+' stream ended before message_stop')
+            else:
+                data=res.read();seen.append(_body_usage(data));self.reply(200,data,mime)
     def do_GET(self):
         started=time.monotonic();activity={}
         if not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+self.server.token):return self.reply(401,{})
@@ -1344,9 +1417,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0<n<=4096:return self.reply(413,{})
                 record_ollama(json.loads(self.rfile.read(n)));return self.reply(200,{})
             except ValueError:return self.reply(400,{})
-        if path in ('/deepseek/v1/models','/all/v1/models') and self.command=='GET':
+        service=path.split('/')[1]
+        if path in ('/all/v1/models',*(f'/{x}/v1/models' for x in API_PROVIDERS)) and self.command=='GET':
             try:
-                c=config();ids=deepseek_models() if path.startswith('/deepseek') else c.get('all_models',[])
+                c=config();ids=api_models(service) if service in API_PROVIDERS else c.get('all_models',[])
                 labels=c.get('all_labels',{}) if path.startswith('/all') else {}
                 routes=c.get('all_routes',{}) if path.startswith('/all') else {}
                 data=[]
@@ -1358,9 +1432,9 @@ class Handler(BaseHTTPRequestHandler):
                     data.append(item)
                 return self.reply(200,dict(data=data,has_more=False))
             except Exception:return self.reply(502,{})
-        if path not in ('/deepseek/v1/messages','/codex/v1/messages','/pool/v1/messages','/hybrid/v1/messages','/claude/v1/messages','/all/v1/messages') or self.command!='POST':return self.reply(404,{})
-        name='Claude Code' if path.startswith('/claude') else 'DeepSeek' if path.startswith('/deepseek') else 'Codex Pool' if path.startswith('/pool') else 'Codex with Pool' if path.startswith('/hybrid') else 'Codex'
-        failure=True;observed=None;limits=[];meter={};check=None
+        if path not in tuple(f'/{x}/v1/messages' for x in ('codex','pool','hybrid','claude','all',*API_PROVIDERS)) or self.command!='POST':return self.reply(404,{})
+        name='Claude Code' if path.startswith('/claude') else API_PROVIDERS[service].label if service in API_PROVIDERS else 'Codex Pool' if path.startswith('/pool') else 'Codex with Pool' if path.startswith('/hybrid') else 'Codex'
+        failure=True;observed=None;seen=[];limits=[];meter={};check=None
         try:
             n=int(self.headers.get('Content-Length',0))
             if not 0<n<=32000000:return self.reply(413,{})
@@ -1380,50 +1454,18 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('Invalid router_effort for this model. Allowed: '+', '.join(allowed))
                 if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',actual):activity['requested_model']=actual
                 name=dict(PROVIDERS)[provider]
-                if provider in ('codex','deepseek','pool','pool-only'):d=with_external_rules(d)
+                if provider!='claude':d=with_external_rules(d)
                 check=GUARD.before(name,actual,d)
-                if provider=='deepseek':
-                    origin,key=deepseek_target(c)
-                    if not key:raise ValueError('DeepSeek key is missing. Save it in the app first.')
-                    upstream=dict(d);upstream['model']=actual;_drop_billing_header(upstream)
-                    if requested_effort is not None:
-                        upstream['thinking']={'type':'disabled' if requested_effort=='off' else 'enabled'}
-                        if requested_effort=='off':upstream.pop('output_config',None)
-                        else:upstream['output_config']={'effort':requested_effort}
-                    req=urllib.request.Request(origin+'/anthropic/v1/messages',json.dumps(upstream).encode(),{'Authorization':'Bearer '+key,'Content-Type':'application/json','anthropic-version':'2023-06-01'})
-                    with deepseek_open(origin,req,timeout=240) as res:
-                        mime=res.headers.get('Content-Type','application/json')
-                        if 'event-stream' in mime:
-                            tap=_UsageTap(res)
-                            try:self.reply(200,tap,mime)
-                            finally:observed=tap.usage
-                            if tap.stream_error or not tap.message_stopped:raise ConnectionError('DeepSeek stream ended before message_stop')
-                        else:
-                            body=res.read();observed=_body_usage(body)
-                            self.reply(200,body,mime)
-                    failure=False;return
+                if provider in API_PROVIDERS:
+                    self._forward(provider,actual,d,requested_effort,seen);failure=False;return
             else:
                 if not path.startswith('/claude'):d=with_external_rules(d)
                 check=GUARD.before(name,d.get('model'),d)
-            if path.startswith('/deepseek'):
-                c=config();origin,key=deepseek_target(c)
-                if not key:raise ValueError('DeepSeek key is missing. Save it in the app first.')
-                available=c.get('deepseek_models') or deepseek_models()
-                requested=d.get('model')
-                if requested not in available:d['model']=selected_model() or available[0]
-                activity['requested_model']=d['model'];_drop_billing_header(d)
-                req=urllib.request.Request(origin+'/anthropic/v1/messages',json.dumps(d).encode(),{'Authorization':'Bearer '+key,'Content-Type':'application/json','anthropic-version':'2023-06-01'})
-                with deepseek_open(origin,req,timeout=240) as res:
-                    mime=res.headers.get('Content-Type','application/json')
-                    if 'event-stream' in mime:
-                        tap=_UsageTap(res)
-                        try:self.reply(200,tap,mime)
-                        finally:observed=tap.usage
-                        if tap.stream_error or not tap.message_stopped:raise ConnectionError('DeepSeek stream ended before message_stop')
-                    else:
-                        body=res.read();observed=_body_usage(body);self.reply(200,body,mime)
-                failure=False
-                return
+            if service in API_PROVIDERS:
+                available=config().get(service+'_models') or api_models(service)
+                if d.get('model') not in available:d['model']=selected_model(service) or available[0]
+                activity['requested_model']=d['model']
+                self._forward(service,d['model'],d,None,seen);failure=False;return
             meter={'input':0,'output':0,'measured':False}
             if all_route:
                 provider,actual=all_route
@@ -1450,6 +1492,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(502,dict(type='error',error=dict(type='api_error',message=str(ex) if type(ex)==ValueError else type(ex).__name__)))
         finally:
             try:
+                if seen:observed=seen[0]
                 if meter.get('measured'):observed=meter
                 actual_model=(observed.get('actual_model') if isinstance(observed,dict) else None) or (meter.get('actual_model') if isinstance(meter,dict) else None)
                 if isinstance(actual_model,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',actual_model):activity['actual_model']=actual_model
@@ -1484,8 +1527,8 @@ if __name__=='__main__':
     elif sys.argv[1]=='provider-paths':print(json.dumps(describe_provider_paths(),ensure_ascii=False))
     elif sys.argv[1]=='save-provider-paths':
         save_provider_paths(json.load(sys.stdin));print(json.dumps(describe_provider_paths(),ensure_ascii=False))
-    elif sys.argv[1]=='set-key':set_key()
-    elif sys.argv[1]=='has-key':sys.exit(0 if has_key() else 1)
+    elif sys.argv[1]=='set-key':set_key(*sys.argv[2:3])
+    elif sys.argv[1]=='has-key':sys.exit(0 if has_key(*sys.argv[2:3]) else 1)
     elif sys.argv[1]=='active-service':print(active_service())
     elif sys.argv[1]=='health-status':
         try:
@@ -1496,8 +1539,8 @@ if __name__=='__main__':
             print('127.0.0.1:%s'%router_port())
         except Exception as ex:
             print(str(ex),file=sys.stderr);sys.exit(1)
-    elif sys.argv[1]=='models':print(json.dumps(deepseek_models()))
-    elif sys.argv[1]=='selected-model':print(selected_model())
+    elif sys.argv[1]=='models':print(json.dumps(api_models(*sys.argv[2:3])))
+    elif sys.argv[1]=='selected-model':print(selected_model(*sys.argv[2:3]))
     elif sys.argv[1]=='reset-usage':print(json.dumps(reset_usage(),ensure_ascii=False))
     elif sys.argv[1]=='stats':print(json.dumps(stats_data(),ensure_ascii=False))
     elif sys.argv[1]=='stats-refresh':print(json.dumps(refresh_usage(),ensure_ascii=False))
@@ -1511,12 +1554,13 @@ if __name__=='__main__':
         set_hybrid_model(sys.argv[2])
     elif sys.argv[1]=='model-options':print(json.dumps(model_options(),ensure_ascii=False))
     elif sys.argv[1]=='set-visibility':print(json.dumps(set_visibility(json.load(sys.stdin))))
+    elif sys.argv[1]=='set-cards':print(json.dumps(set_cards(json.load(sys.stdin)),ensure_ascii=False))
     elif sys.argv[1]=='ollama':print(json.dumps(ollama_command(sys.argv[2:]),ensure_ascii=False))
     elif sys.argv[1]=='quit-status':print(json.dumps(quit_status()))
     elif sys.argv[1]=='install-plugin':print(install_plugin())
     elif sys.argv[1]=='desktop-dirs':print(json.dumps([str(DESKTOP_DIR),str(GATEWAY_DIR)]))
     elif sys.argv[1]=='claude-plan':print(claude_ready())
-    elif sys.argv[1]=='deepseek':
-        if len(sys.argv)>3:raise ValueError('Usage: router.py deepseek [MODEL_ID]')
-        switch('deepseek',sys.argv[2] if len(sys.argv)==3 else None)
+    elif sys.argv[1] in API_PROVIDERS:
+        if len(sys.argv)>3:raise ValueError(f'Usage: router.py {sys.argv[1]} [MODEL_ID]')
+        switch(sys.argv[1],sys.argv[2] if len(sys.argv)==3 else None)
     else:switch(sys.argv[1])

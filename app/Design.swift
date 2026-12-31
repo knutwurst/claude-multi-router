@@ -117,7 +117,7 @@ enum Design {
     }
 }
 
-final class Surface: NSView {
+class Surface: NSView {
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)

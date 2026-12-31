@@ -45,7 +45,7 @@ class ProviderPathTests(unittest.TestCase):
     def test_custom_deepseek_never_inherits_default_key(self):
         r.update_config(lambda c: c.update(deepseek_key='official-only'))
         r.save_provider_paths({'deepseek_endpoint': 'https://proxy.example:9443'})
-        active = r.deepseek_target
+        active = lambda c: r.api_target('deepseek', c)
         self.assertEqual(active(r.config()), ('https://proxy.example:9443', ''))
         r.save_provider_paths({'deepseek_endpoint': None})
         self.assertEqual(active(r.config()), ('https://api.deepseek.com', 'official-only'))
@@ -66,9 +66,9 @@ class ProviderPathTests(unittest.TestCase):
                 r.set_key()
         with patch.object(r.sys, 'stdin', io.TextIOWrapper(io.BytesIO(b'proxy-only'))):
             r.set_key()
-        self.assertEqual(r.deepseek_target(r.config()), ('https://proxy.example', 'proxy-only'))
+        self.assertEqual(r.api_target('deepseek', r.config()), ('https://proxy.example', 'proxy-only'))
         r.save_provider_paths({'deepseek_endpoint': 'https://second.example'})
-        self.assertEqual(r.deepseek_target(r.config()), ('https://second.example', ''))
+        self.assertEqual(r.api_target('deepseek', r.config()), ('https://second.example', ''))
 
     def test_usage_reset_keeps_quota_limits_and_history(self):
         limit = {'label': 'Week', 'usedPercent': 24, 'resetAt': int(time.time()) + 600}

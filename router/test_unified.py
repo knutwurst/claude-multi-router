@@ -46,8 +46,8 @@ class UnifiedCatalogTests(unittest.TestCase):
 
     def test_activation_catalog_labels_routes_and_availability(self):
         r.update_config(lambda c:c.update(all_routes={'pool:pool-live':['pool','pool-live'],'pool:gone':['pool','gone']}))
-        with patch.object(r, 'deepseek_models', return_value=['deepseek-live']), \
-             patch.object(r, 'has_key', return_value=True), \
+        with patch.object(r, 'api_models', return_value=['deepseek-live']), \
+             patch.object(r, 'has_key', side_effect=lambda provider='deepseek': provider == 'deepseek'), \
              patch.object(r, 'hybrid_models', return_value={'models': ['codex-live'], 'selected': 'codex-live'}), \
              patch.object(r, 'pool_models', return_value=['pool-live']), \
              patch.object(r, 'codex_ready', return_value='/codex'), \
@@ -138,8 +138,8 @@ class UnifiedCatalogTests(unittest.TestCase):
     def test_refresh_catalog_on_pro_updates_cache_without_profile_writes(self):
         cfg = json.loads(self.config.read_text()); cfg['profile'] = 'pro'; self.config.write_text(json.dumps(cfg))
         before = {rel: rel.read_bytes() for rel in r.profile_files()[:3]}
-        with patch.object(r, 'deepseek_models', return_value=['deepseek-live']), \
-             patch.object(r, 'has_key', return_value=True), \
+        with patch.object(r, 'api_models', return_value=['deepseek-live']), \
+             patch.object(r, 'has_key', side_effect=lambda provider='deepseek': provider == 'deepseek'), \
              patch.object(r, 'hybrid_models', return_value={'models': ['codex-live']}), \
              patch.object(r, 'pool_models', return_value=['pool-live']), \
              patch.object(r, 'codex_ready'), patch.object(r, 'pool_ready'), \
@@ -154,8 +154,8 @@ class UnifiedCatalogTests(unittest.TestCase):
         cfg = json.loads(self.config.read_text()); cfg['profile'] = 'all'; self.config.write_text(json.dumps(cfg))
         before = {rel: rel.read_bytes() for rel in r.profile_files()[:3]}
         with patch.object(r, 'active_service', return_value='Claude Pro'), \
-             patch.object(r, 'deepseek_models', side_effect=AssertionError('unexpected provider call')), \
-             patch.object(r, 'has_key', return_value=True), \
+             patch.object(r, 'api_models', side_effect=AssertionError('unexpected provider call')), \
+             patch.object(r, 'has_key', side_effect=lambda provider='deepseek': provider == 'deepseek'), \
              patch.object(r, '_all_catalog', return_value=([{'name': 'cached', 'labelOverride': 'cached'}], {'cached': ['codex', 'cached']})):
             self.assertEqual(r.refresh_catalog(), {'updated': True, 'active': False})
         self.assertEqual({rel: rel.read_bytes() for rel in r.profile_files()[:3]}, before)
@@ -164,8 +164,8 @@ class UnifiedCatalogTests(unittest.TestCase):
     def test_refresh_catalog_preserves_deepseek_models_on_temporary_failure(self):
         cfg = json.loads(self.config.read_text()); cfg.update(deepseek_models=['known-good'], deepseek_model='known-good'); self.config.write_text(json.dumps(cfg))
         with patch.object(r, 'active_service', return_value='Claude Pro'), \
-             patch.object(r, 'deepseek_models', side_effect=ValueError('offline')), \
-             patch.object(r, 'has_key', return_value=True), \
+             patch.object(r, 'api_models', side_effect=ValueError('offline')), \
+             patch.object(r, 'has_key', side_effect=lambda provider='deepseek': provider == 'deepseek'), \
              patch.object(r, '_all_catalog', return_value=([{'name': 'known-good', 'labelOverride': 'DeepSeek · known-good'}], {'known-good': ['deepseek', 'known-good']})):
             self.assertEqual(r.refresh_catalog(), {'updated': True, 'active': False})
         saved = json.loads(self.config.read_text())
@@ -173,8 +173,8 @@ class UnifiedCatalogTests(unittest.TestCase):
         self.assertEqual(saved['deepseek_model'], 'known-good')
 
     def test_switch_all_noop_requires_exact_claude_file_contents(self):
-        with patch.object(r, 'deepseek_models', return_value=['deepseek-live']), \
-             patch.object(r, 'has_key', return_value=True), \
+        with patch.object(r, 'api_models', return_value=['deepseek-live']), \
+             patch.object(r, 'has_key', side_effect=lambda provider='deepseek': provider == 'deepseek'), \
              patch.object(r, 'hybrid_models', return_value={'models': ['codex-live']}), \
              patch.object(r, 'pool_models', return_value=['pool-live']), \
              patch.object(r, 'codex_ready'), patch.object(r, 'pool_ready'), \
@@ -190,8 +190,8 @@ class UnifiedCatalogTests(unittest.TestCase):
             self.assertEqual(json.loads(app.read_text())['deploymentMode'], '3p')
 
     def test_failed_switch_all_does_not_save_new_catalog(self):
-        with patch.object(r, 'deepseek_models', return_value=['deepseek-live']), \
-             patch.object(r, 'has_key', return_value=True), \
+        with patch.object(r, 'api_models', return_value=['deepseek-live']), \
+             patch.object(r, 'has_key', side_effect=lambda provider='deepseek': provider == 'deepseek'), \
              patch.object(r, 'hybrid_models', return_value={'models': ['codex-live']}), \
              patch.object(r, 'pool_models', return_value=['pool-live']), \
              patch.object(r, 'codex_ready'), patch.object(r, 'pool_ready'), \
@@ -202,8 +202,8 @@ class UnifiedCatalogTests(unittest.TestCase):
         save.assert_not_called()
 
     def test_unchanged_all_activation_creates_no_backup_and_keeps_model(self):
-        with patch.object(r, 'deepseek_models', return_value=['deepseek-live']), \
-             patch.object(r, 'has_key', return_value=True), \
+        with patch.object(r, 'api_models', return_value=['deepseek-live']), \
+             patch.object(r, 'has_key', side_effect=lambda provider='deepseek': provider == 'deepseek'), \
              patch.object(r, 'hybrid_models', return_value={'models': ['codex-live']}), \
              patch.object(r, 'pool_models', return_value=['pool-live']), \
              patch.object(r, 'codex_ready'), patch.object(r, 'pool_ready'), \

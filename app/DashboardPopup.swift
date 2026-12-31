@@ -53,6 +53,14 @@ final class DashboardPopup: NSPanel, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in if self?.isVisible == true { anchor.highlight(true) } }
     }
 
+    func fit(_ view: NSView) {
+        guard isVisible, view.superview === background else { return }
+        let size = view.fittingSize, top = frame.maxY
+        setFrame(NSRect(x: frame.minX, y: top - size.height, width: size.width, height: size.height), display: true)
+        view.frame = NSRect(origin: .zero, size: size)
+        invalidateShadow()
+    }
+
     func dismiss() {
         guard isVisible, attachedSheet == nil else { return }
         orderOut(nil)

@@ -10,6 +10,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private let detachButton = NSButton(title: "", target: nil, action: nil)
     private let dashboardStatus = NSTextField(labelWithString: "")
     private let usageView = UsageOverview()
+    private let cardsButton = NSButton(title: "Cards", target: nil, action: nil)
     private let refreshButton = NSButton(title: "Refresh", target: nil, action: nil)
     private let modelsButton = NSButton(title: "Select models", target: nil, action: nil)
     private let resetButton = NSButton(title: "Reset usage totals", target: nil, action: nil)
@@ -38,6 +39,10 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     }
     private var statsTimer: Timer?
     private var statsLoadInProgress = false
+    /// Results of a statistics request that started before a card change are outdated.
+    private var cardsVersion = 0
+    private var savingCards = false
+    private var waitingCards: Data?
     private var limitsLoadInProgress = false
     private var limitsLoaded = Date.distantPast
     private let backgroundMode = CommandLine.arguments.contains("--background")
@@ -212,13 +217,17 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         header.setCustomSpacing(12, after: modeControl)
 
         usageView.onAccountAction = { [weak self] in self?.changeAccount($0) }
+        usageView.onKeyAction = { [weak self] in self?.keyAction($0, label: $1) }
+        usageView.onCardsChange = { [weak self] in self?.saveCards($0) }
+        usageView.onResize = { [weak self] in self?.fitDashboard() }
 
-        for (button, action) in [(modelsButton, #selector(modelsAction(_:))), (refreshButton, #selector(refreshDashboard(_:))), (resetButton, #selector(resetUsage(_:))), (quitButton, #selector(quit(_:))), (closeButton, #selector(closeWindow(_:)))] {
+        for (button, action) in [(cardsButton, #selector(cardsAction(_:))), (modelsButton, #selector(modelsAction(_:))), (refreshButton, #selector(refreshDashboard(_:))), (resetButton, #selector(resetUsage(_:))), (quitButton, #selector(quit(_:))), (closeButton, #selector(closeWindow(_:)))] {
             button.target = self
             button.action = action
             button.bezelStyle = .rounded
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
+        cardsButton.toolTip = "Choose which cards appear here"
         modelsButton.toolTip = "Choose which services and models appear in the list"
         refreshButton.toolTip = "Load usage, limits and models again (Command-R)"
         refreshButton.keyEquivalent = "r"
@@ -231,7 +240,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         dashboardStatus.textColor = .secondaryLabelColor
         dashboardStatus.lineBreakMode = .byTruncatingTail
         dashboardStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let footer = NSStackView(views: [modelsButton, refreshButton, resetButton, NSView(), About.coffeeButton(), quitButton, closeButton])
+        let footer = NSStackView(views: [cardsButton, modelsButton, refreshButton, resetButton, NSView(), About.coffeeButton(), quitButton, closeButton])
         footer.alignment = .centerY
         // Messages share the "Usage since" line, where long errors have room.
         let status = NSStackView(views: [activitySpinner, dashboardStatus])
@@ -254,7 +263,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             status.widthAnchor.constraint(lessThanOrEqualToConstant: 530),
             root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             header.widthAnchor.constraint(equalToConstant: Design.width), footer.widthAnchor.constraint(equalToConstant: Design.width),
-            usageView.widthAnchor.constraint(equalToConstant: Design.width), usageView.heightAnchor.constraint(equalToConstant: UsageOverview.height)
+            usageView.widthAnchor.constraint(equalToConstant: Design.width)
         ])
         window.setContentSize(content.fittingSize)
         window.center()
@@ -373,13 +382,42 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private func loadStats() {
         guard !statsLoadInProgress else { return }
         statsLoadInProgress = true
+        let version = cardsVersion
         runReadOnlyCommand("stats") { [weak self] result in
-            self?.statsLoadInProgress = false
+            guard let self else { return }
+            self.statsLoadInProgress = false
+            if case .success(let raw) = result, version == self.cardsVersion { self.usageView.render(raw) }
+        }
+    }
+
+    @objc private func cardsAction(_ sender: NSButton) { usageView.showCardsMenu(sender) }
+
+    private func saveCards(_ settings: Data) {
+        cardsVersion += 1
+        guard !savingCards else { waitingCards = settings; return }
+        savingCards = true
+        runReadOnlyCommand("set-cards", input: settings) { [weak self] result in
+            guard let self else { return }
+            self.savingCards = false
+            if let next = self.waitingCards { self.waitingCards = nil; self.saveCards(next); return }
             switch result {
-            case .success(let raw): self?.usageView.render(raw)
-            case .failure: break
+            case .success(let raw): self.cardsVersion += 1; self.usageView.render(raw)
+            case .failure(let error):
+                self.setStatus("Cards not saved", detail: self.conciseError(error.localizedDescription, fallback: "Unknown error"), failed: true)
+                self.loadStats()
             }
         }
+    }
+
+    /// Keeps the top edge in place when cards appear or disappear.
+    private func fitDashboard() {
+        dashboardView.layoutSubtreeIfNeeded()
+        let size = dashboardView.fittingSize
+        if window.contentView === dashboardView {
+            var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
+            frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+            window.setFrame(frame, display: true)
+        } else { popup.fit(dashboardView) }
     }
 
     private func refreshLimits() {
@@ -666,10 +704,15 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             .init(title: "Claude Code plugin", detail: "Add the /router command to Claude Code or update it.", button: "Install plugin") { [weak self] in self?.installPluginAction(nil) },
             .init(title: "Original configuration", detail: "Bring back the Claude files saved before the first mode change.", button: "Restore") { [weak self] in self?.restoreAction(nil) },
         ], providers: [
-            3: [.init(title: "Start CodexPool with the Router", detail: "Open the CodexPool menu bar app when the Router starts.", checked: { [weak self] in self?.startsPoolApp ?? false }) { [weak self] in self?.togglePoolApp() }],
-            4: [.init(title: "API key", detail: "Save a key for the address in use.", button: "Save key", needsSavedPaths: true) { [weak self] in self?.keyAction(nil) }],
-            5: [.init(title: "Local models", detail: "Load or unload models and choose how long they stay in memory.", button: "Manage models", needsSavedPaths: true) { [weak self] in self?.ollamaAction(nil) }],
+            "Codex Pool": [.init(title: "Start CodexPool with the Router", detail: "Open the CodexPool menu bar app when the Router starts.", checked: { [weak self] in self?.startsPoolApp ?? false }) { [weak self] in self?.togglePoolApp() }],
+            "DeepSeek": [apiKeyAction("deepseek", "DeepSeek")],
+            "Kimi": [apiKeyAction("kimi", "Kimi")],
+            "Ollama": [.init(title: "Local models", detail: "Load or unload models and choose how long they stay in memory.", button: "Manage models", needsSavedPaths: true) { [weak self] in self?.ollamaAction(nil) }],
         ])
+    }
+
+    private func apiKeyAction(_ provider: String, _ label: String) -> ProviderSettings.Action {
+        .init(title: "API key", detail: "Save a key for the address in use.", button: "Save key", needsSavedPaths: true) { [weak self] in self?.keyAction(provider, label: label) }
     }
 
     @objc private func toggleLogin(_ sender: Any?) {
@@ -713,15 +756,15 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func keyAction(_ sender: Any?) {
+    private func keyAction(_ provider: String, label: String) {
         guard !actionInProgress else { setStatus("Working", detail: "Please wait a moment."); return }
         let alert = NSAlert()
-        alert.messageText = "Save a DeepSeek key"
+        alert.messageText = "Save a \(label) key"
         alert.informativeText = "The key applies to the API address in use. It is stored in config.json on this Mac. Only your user account can read the file."
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 350, height: 24))
         alert.accessoryView = field
         field.placeholderString = "API key"
-        field.setAccessibilityLabel("DeepSeek API key")
+        field.setAccessibilityLabel("\(label) API key")
         alert.addButton(withTitle: "Save key")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
@@ -731,6 +774,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             field.stringValue = ""
             guard !key.isEmpty else { return }
             guard let self, let process = self.configuredProcess("set-key") else { return }
+            process.arguments?.append(provider)
             self.actionInProgress = true
             self.setStatus("Saving key", detail: "Updating the local configuration.")
             DispatchQueue.global(qos: .userInitiated).async {
@@ -743,7 +787,8 @@ final class RouterApp: NSObject, NSApplicationDelegate {
                     let success = process.terminationStatus == 0
                     DispatchQueue.main.async {
                         self.actionInProgress = false
-                        self.setStatus(success ? "Key saved" : "Could not save", detail: success ? "Stored in the local config.json." : "The configuration could not be updated.", failed: !success)
+                        guard success else { self.setStatus("Could not save", detail: "The configuration could not be updated.", failed: true); return }
+                        self.refreshDashboard(nil)
                     }
                 } catch { DispatchQueue.main.async { self.actionInProgress = false; self.setStatus("Could not save", detail: error.localizedDescription, failed: true) } }
             }

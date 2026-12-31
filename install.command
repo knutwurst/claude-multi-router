@@ -37,7 +37,7 @@ cat > "$staged_bundle/Contents/Info.plist" <<PLIST
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
-cp router/router.py router/sessions.py router/cache_guard.py router/ollama.py router/provider_paths.py "$staged_bundle/Contents/Resources/"
+cp router/router.py router/sessions.py router/cache_guard.py router/ollama.py router/provider_paths.py router/api_providers.py "$staged_bundle/Contents/Resources/"
 cp LICENSE NOTICE "$staged_bundle/Contents/Resources/"
 mkdir "$staged_bundle/Contents/Resources/plugin"
 (cd plugin && cp -R .claude-plugin hooks types assets README.md LICENSE "$staged_bundle/Contents/Resources/plugin/")
