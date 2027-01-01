@@ -17,6 +17,172 @@ def free(provider, pricing, **row):
 
 
 class ProofTests(unittest.TestCase):
+    def test_request_filter_preserves_client_tools_and_source(self):
+        body = {'tools': [{'type': 'web_search_20250305', 'name': 'web_search'}, {'name': 'Read', 'input_schema': {}}],
+                'tool_choice': {'type': 'any'}, 'messages': [{'role': 'user', 'content': 'find'}]}
+        original = json.loads(json.dumps(body))
+        filtered = free_only.filter_provider_tools(body, True, 'openai_chat')
+        self.assertEqual([x['name'] for x in filtered['tools']], ['Read'])
+        self.assertEqual(filtered['tool_choice'], {'type': 'any'})
+        self.assertEqual(body, original)
+
+    def test_native_route_policy_and_explicit_provider_choice(self):
+        tools = [{'type': 'web_search_20250305', 'name': 'web_search'}, {'name': 'Read'}]
+        body = {'tools': tools, 'tool_choice': {'type': 'tool', 'name': 'web_search'}}
+        self.assertEqual(free_only.filter_provider_tools(body, False, 'anthropic'), body)
+        with self.assertRaisesRegex(ValueError, 'web_search.*unavailable'):
+            free_only.filter_provider_tools(body, True, 'anthropic')
+
+    def test_native_history_markers_and_client_tool_history(self):
+        for marker in ('server_tool_use', 'mcp_tool_use', 'web_fetch_tool_result', 'mcp_tool_result', 'code_execution_tool_result'):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, marker):
+                free_only.filter_provider_tools({'messages': [{'role': 'assistant', 'content': [{'type': marker}]}]}, True, 'anthropic')
+        client = {'tools': [{'name': 'Read'}], 'messages': [{'role': 'assistant', 'content': [{'type': 'tool_use', 'name': 'Read'}]}, {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'x'}]}]}
+        self.assertEqual(free_only.filter_provider_tools(client, True, 'anthropic'), client)
+        undeclared_client_history = {'messages': [{'role': 'assistant', 'content': [{'type': 'tool_use', 'name': 'Read'}]}, {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'x'}]}]}
+        self.assertEqual(free_only.filter_provider_tools(undeclared_client_history, True, 'anthropic'), undeclared_client_history)
+
+    def test_unsupported_unguarded_route_rejects_native_history_and_forced_removed_tool(self):
+        body = {'tools': [{'name': 'Read'}, {'type': 'web_search_20250305', 'name': 'web_search'}],
+                'tool_choice': {'type': 'tool', 'name': 'web_search'},
+                'messages': [{'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 'native-1', 'name': 'web_search'}]}]}
+        original = json.loads(json.dumps(body))
+        with self.assertRaisesRegex(ValueError, 'web_search.*unavailable'):
+            free_only.filter_provider_tools(body, False, 'anthropic', provider_tools_supported=False)
+        self.assertEqual(body, original)
+        with self.assertRaisesRegex(ValueError, 'web_search.*unavailable'):
+            free_only.filter_provider_tools({'tools': [{'name': 'Read'}, {'type': 'web_search_20250305', 'name': 'web_search'}],
+                                             'tool_choice': {'type': 'tool', 'name': 'web_search'}},
+                                            False, 'anthropic', provider_tools_supported=False)
+        for marker in ('server_tool_use', 'mcp_tool_use', 'web_fetch_tool_result', 'mcp_tool_result'):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, marker):
+                free_only.filter_provider_tools({'messages': [{'role': 'assistant', 'content': [{'type': marker}]}]}, False, 'anthropic', provider_tools_supported=False)
+        client_history = {'messages': [{'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 'client-1', 'name': 'Read'}]},
+                                       {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'client-1', 'content': 'ok'}]}]}
+        self.assertEqual(free_only.filter_provider_tools(client_history, False, 'anthropic', provider_tools_supported=False), client_history)
+        free_only.filter_provider_tools({'tools': [None, [], {}], 'tool_choice': {'type': 'tool', 'name': []},
+                                         'messages': [{'content': [None, [], {'type': []}]}]}, False, 'anthropic', provider_tools_supported=False)
+
+    def test_native_search_result_without_declaration_is_rejected(self):
+        body = {'messages': [{'role': 'assistant', 'content': [{'type': 'tool_search_tool_result'}]}]}
+        for guarded, supported in ((False, False), (True, True)):
+            with self.subTest(guarded=guarded, supported=supported), self.assertRaisesRegex(ValueError, 'tool_search_tool_result'):
+                free_only.filter_provider_tools(body, guarded, 'anthropic', provider_tools_supported=supported)
+
+    def test_remote_mcp_servers_are_removed(self):
+        body = {'mcp_servers': [{'type': 'url', 'name': 'x', 'url': 'https://example.invalid'}], 'tools': [{'type': 'mcp_toolset', 'mcp_server_name': 'x'}, {'name': 'Read'}]}
+        self.assertEqual(free_only.filter_provider_tools(body, True, 'anthropic'), {'tools': [{'name': 'Read'}]})
+        self.assertIn('mcp_servers', body)
+        self.assertEqual(free_only.filter_provider_tools(body, False, 'anthropic'), body)
+
+    def test_client_tool_may_share_a_name_with_a_provider_tool(self):
+        client = {'name': 'web_search', 'input_schema': {}}
+        body = {'tools': [{'type': 'web_search_20250305', 'name': 'web_search'}, client], 'tool_choice': {'type': 'tool', 'name': 'web_search'},
+                'messages': [{'role': 'assistant', 'content': [{'type': 'tool_use', 'id': '1', 'name': 'web_search', 'input': {}}]}]}
+        self.assertEqual(free_only.filter_provider_tools(body, True, 'anthropic')['tools'], [client])
+
+    def test_nameless_noncustom_tool_is_removed(self):
+        body = {'tools': [{'type': 'function', 'parameters': {'type': 'object'}}]}
+        filtered = free_only.filter_provider_tools(body, True, 'anthropic')
+        self.assertNotIn('tools', filtered)
+
+    def test_any_choice_and_malformed_values(self):
+        with self.assertRaisesRegex(ValueError, 'tool_choice'):
+            free_only.filter_provider_tools({'tools': [{'type': 'web_search_20250305'}], 'tool_choice': {'type': 'any'}}, True, 'anthropic')
+        filtered = free_only.filter_provider_tools({'tools': [{'type': 'web_search_20250305'}], 'tool_choice': {'type': 'auto'}}, True, 'anthropic')
+        self.assertNotIn('tools', filtered)
+        self.assertNotIn('tool_choice', filtered)
+        free_only.filter_provider_tools({'tools': [None, []], 'tool_choice': {'type': 'tool', 'name': []}}, True, 'anthropic')
+
+
+class SendFilterTests(unittest.TestCase):
+    def test_kilo_switch_positions_and_paid_openai_chat_filter_at_send_boundary(self):
+        class Reply:
+            headers = {'Content-Type': 'application/json'}
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self): return json.dumps({'model': 'm', 'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]}).encode()
+
+        calls = []
+        def capture(provider, origin, request, timeout):
+            payload = json.loads(request.data)
+            calls.append((provider, payload))
+            return Reply()
+        class Handler:
+            reply = lambda *args: None
+
+        tools = [{'type': 'web_search_20250305', 'name': 'web_search'}, {'name': 'Read', 'input_schema': {'type': 'object'}}]
+        cfg = {'free_only': {'kilo': True, 'nvidia': False}, 'kilo_free': {'checked': time.time(), 'models': ['m']}}
+        with patch.object(r, 'api_target', return_value=('https://example.invalid', 'key')), \
+             patch.object(r, 'api_open', side_effect=capture), \
+             patch.object(r, 'ledger', return_value=type('Ledger', (), {'cooldown': lambda *a: None, 'start': lambda *a: None, 'finish': lambda *a: None})()), \
+             patch.object(r, 'free_block', return_value=''), patch.object(r, 'free_row', return_value={'models': []}), patch.object(r, 'refreshed_free_row', return_value={'models': []}):
+            r.Handler._send(Handler(), 'kilo', 'm', {'messages': [], 'tools': tools}, None, [], False, cfg)
+            cfg['free_only']['kilo'] = False
+            r.Handler._send(Handler(), 'kilo', 'm', {'messages': [], 'tools': tools}, None, [], False, cfg)
+            r.Handler._send(Handler(), 'nvidia', 'm', {'messages': [], 'tools': tools}, None, [], False, cfg)
+        self.assertEqual([x['name'] for x in calls[0][1]['tools']], ['Read'])
+        self.assertEqual([x['name'] for x in calls[1][1]['tools']], ['Read'])
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([x['function']['name'] for x in calls[2][1]['tools']], ['Read'])
+
+    def test_provider_tool_history_without_declaration_rejects_before_upstream(self):
+        class Handler:
+            reply = lambda *args: None
+        cfg = {'free_only': {'vaaya': True}, 'vaaya_free': {'checked': time.time(), 'models': ['m']}}
+        body = {'messages': [{'role': 'assistant', 'content': [{'type': 'code_execution_tool_result'}]}]}
+        with patch.object(r, 'api_target', return_value=('https://example.invalid', 'key')), patch.object(r, 'free_block', return_value=''), patch.object(r, 'api_open') as upstream:
+            with self.assertRaises(r.ProviderRefusal):
+                r.Handler._send(Handler(), 'vaaya', 'm', body, None, [], False, cfg)
+            upstream.assert_not_called()
+
+    def test_unguarded_kilo_rejects_provider_history_and_preserves_input(self):
+        class Handler:
+            reply = lambda *args: None
+        cfg = {'free_only': {'kilo': False}, 'kilo_free': {'checked': time.time(), 'models': ['m']}}
+        body = {'tools': [{'name': 'Read'}, {'type': 'web_search_20250305', 'name': 'web_search'}],
+                'tool_choice': {'type': 'tool', 'name': 'web_search'},
+                'messages': [{'role': 'assistant', 'content': [{'type': 'server_tool_use', 'name': 'web_search'}]}]}
+        original = json.loads(json.dumps(body))
+        with patch.object(r, 'api_target', return_value=('https://example.invalid', 'key')), patch.object(r, 'api_open') as upstream:
+            with self.assertRaises(r.ProviderRefusal) as caught:
+                r.Handler._send(Handler(), 'kilo', 'm', body, None, [], False, cfg)
+            self.assertEqual(caught.exception.status, 400)
+            self.assertIn('web_search', str(caught.exception.body))
+            upstream.assert_not_called()
+        self.assertEqual(body, original)
+
+    def test_guarded_optional_declaration_is_filtered_and_any_requires_available_tool(self):
+        class Reply:
+            headers = {'Content-Type': 'application/json'}
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self): return json.dumps({'id': 'm', 'content': [], 'usage': {}}).encode()
+        class Handler:
+            reply = lambda *args: None
+        calls = []
+        def capture(provider, origin, request, timeout):
+            calls.append(json.loads(request.data))
+            return Reply()
+        cfg = {'free_only': {'vaaya': True}, 'vaaya_free': {'checked': time.time(), 'models': ['m']}}
+        with patch.object(r, 'api_target', return_value=('https://example.invalid', 'key')), patch.object(r, 'free_block', return_value=''), patch.object(r, 'api_open', side_effect=capture), patch.object(r, 'ledger', return_value=type('Ledger', (), {'cooldown': lambda *a: None, 'start': lambda *a: None, 'finish': lambda *a: None})()):
+            r.Handler._send(Handler(), 'vaaya', 'm', {'tools': [{'type': 'web_search_20250305'}, {'name': 'Read'}], 'messages': [{'role': 'assistant', 'content': [{'type': 'tool_use', 'name': 'Read'}]}]}, None, [], False, cfg)
+            self.assertEqual([x.get('name') for x in calls[0]['tools']], ['Read'])
+            with self.assertRaises(r.ProviderRefusal):
+                r.Handler._send(Handler(), 'vaaya', 'm', {'tools': [{'type': 'web_search_20250305'}], 'tool_choice': {'type': 'any'}}, None, [], False, cfg)
+        with self.assertRaisesRegex(ValueError, 'web_search.*unavailable'):
+            free_only.filter_provider_tools({'tool_choice': {'type': 'tool', 'name': 'web_search'}}, True, 'anthropic')
+
+    def test_send_rejects_explicit_removed_tool_before_upstream(self):
+        class Handler:
+            reply = lambda *args: None
+        cfg = {'free_only': {'vaaya': True}, 'vaaya_free': {'checked': time.time(), 'models': ['m']}}
+        with patch.object(r, 'api_target', return_value=('https://example.invalid', 'key')), patch.object(r, 'free_block', return_value=''), patch.object(r, 'api_open') as upstream:
+            with self.assertRaises(r.ProviderRefusal) as caught:
+                r.Handler._send(Handler(), 'vaaya', 'm', {'tools': [{'type': 'web_search_20250305', 'name': 'web_search'}], 'tool_choice': {'type': 'tool', 'name': 'web_search'}}, None, [], False, cfg)
+            self.assertIn('web_search', str(caught.exception.body))
+            upstream.assert_not_called()
+
     def test_requires_every_listed_price_to_be_zero(self):
         self.assertTrue(free('openrouter', ZERO))
         self.assertTrue(free('openrouter', {'prompt': 0, 'completion': 0.0, 'request': '0.000'}))
@@ -40,8 +206,7 @@ class ProofTests(unittest.TestCase):
         body = {'model': 'm', 'models': ['paid'], 'plugins': [], 'provider': {}, 'route': 'fallback', 'service_tier': 'auto', 'tools': [{'name': 'Read'}, {'type': 'custom', 'name': 'x'}]}
         free_only.strip_paid_options(body)
         self.assertEqual(set(body), {'model', 'tools'})
-        with self.assertRaises(ValueError):
-            free_only.strip_paid_options({'tools': [{'type': 'web_search_20250305', 'name': 'web_search'}]})
+        free_only.strip_paid_options({'tools': [{'type': 'web_search_20250305', 'name': 'web_search'}]})
 
 
 class GatewayTests(ProviderRequestTests):
@@ -118,11 +283,11 @@ class GatewayTests(ProviderRequestTests):
         self.assertEqual((status, self.requests), (403, []))
         self.assertIn('address', self.message(data))
 
-    def test_server_tools_are_rejected(self):
-        self.prices('vaaya', [{'id': 'm', 'pricing': ZERO}])
-        status, _ = self.send(tools=[{'type': 'web_search_20250305', 'name': 'web_search'}])
-        self.assertEqual((status, self.requests), (400, []))
-        self.assertEqual(self.send(tools=[{'type': 'custom', 'name': 'x', 'input_schema': {}}])[0], 200)
+    def test_unguarded_anthropic_keeps_native_provider_tools(self):
+        tools = [{'type': 'web_search_20250305', 'name': 'web_search'}]
+        r.set_free_only('vaaya', False)
+        self.assertEqual(self.send('vaaya', body={'tools': tools})[0], 200)
+        self.assertEqual(self.requests[-1][2]['tools'], tools)
 
     def test_picker_lists_only_free_models(self):
         rows = [{'id': f'm{i}', 'pricing': {'prompt': '1', 'completion': '1'}} for i in range(298)] + [{'id': x, 'pricing': ZERO} for x in ('f1', 'f2')]

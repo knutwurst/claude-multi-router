@@ -1761,8 +1761,9 @@ class Handler(BaseHTTPRequestHandler):
         if reason:raise ProviderRefusal(403,dict(type='error',error=dict(type='permission_error',message='Free Only blocked this request: '+reason)))
         if guarded:
             body=dict(body)
-            try:free_only.strip_paid_options(body)
-            except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
+            free_only.strip_paid_options(body)
+        try:body=free_only.filter_provider_tools(body,guarded,spec.adapter,spec.provider_tools)
+        except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
         free=guarded or free_use(provider,model,c)
         if free and not guarded and spec.free_proof=='price':free=model in refreshed_free_row(provider,c).get('models',[])
         limited=model if free else 'paid:'+model;scope=limit_scope(provider,c)
