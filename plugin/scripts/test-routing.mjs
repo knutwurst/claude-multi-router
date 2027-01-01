@@ -36,6 +36,9 @@ const base = 'http://127.0.0.1:17843'
   assert.deepEqual([free.contextLength, free.requestCap, free.free], [1048576, 256000, true])
   assert.equal(modelNote(free), 'free, up to 256K per request, 1M context')
   assert.equal(modelNote(odd), '')
+  const [eyes, text, unclear] = tagModels(JSON.stringify({ data: [{ id: 'a', vision: true }, { id: 'b', vision: false }, { id: 'c', vision: 'x' }] }), false)
+  assert.deepEqual([eyes.vision, text.vision, unclear.vision], [true, false, undefined])
+  assert.deepEqual([modelNote(eyes), modelNote(text), modelNote(unclear)], ['reads images', 'no images', ''])
 }
 const engine = { env: { get: async name => name === 'HOME' ? '/fixture' : undefined }, fs: {read: async () => JSON.stringify({port:17843,gateway_token:'test-token'})}, http: { fetch: async (url, init = {}) => {
   const path = new URL(url).pathname

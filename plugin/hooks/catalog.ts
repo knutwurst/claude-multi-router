@@ -21,7 +21,7 @@ function size(tokens: number): string {
 }
 
 export function modelNote(model: RouterModel): string {
-  return [model.free ? 'free' : '', model.requestCap ? `up to ${size(model.requestCap)} per request` : '',
+  return [model.free ? 'free' : '', model.vision === undefined ? '' : model.vision ? 'reads images' : 'no images', model.requestCap ? `up to ${size(model.requestCap)} per request` : '',
     model.contextLength ? `${size(model.contextLength)} context` : ''].filter(Boolean).join(', ')
 }
 
@@ -32,7 +32,7 @@ function count(value: unknown): number {
 export function canonicalModel(name: string): string { return name }
 
 export function tagModels(text: string, _cloud: boolean): RouterModel[] {
-  type Row = { id?: unknown; display_name?: unknown; reasoning_efforts?: unknown; free?: unknown; request_cap?: unknown; context?: unknown }
+  type Row = { id?: unknown; display_name?: unknown; reasoning_efforts?: unknown; free?: unknown; request_cap?: unknown; context?: unknown; vision?: unknown }
   const parsed = JSON.parse(text) as { data?: unknown }
   if (!parsed || !Array.isArray(parsed.data)) {
     throw new Error('The local Router returned an invalid model list.')
@@ -45,7 +45,7 @@ export function tagModels(text: string, _cloud: boolean): RouterModel[] {
       throw new Error('The local Router returned an invalid model list.')
     }
     return Object.assign({ name: item.id, isCloud: false, contextLength: count(item.context), efforts: supportedEfforts(item.reasoning_efforts) },
-      item.free === true ? { free: true } : {}, count(item.request_cap) ? { requestCap: count(item.request_cap) } : {},
+      item.free === true ? { free: true } : {}, typeof item.vision === 'boolean' ? { vision: item.vision } : {}, count(item.request_cap) ? { requestCap: count(item.request_cap) } : {},
       typeof item.display_name === 'string' ? { displayName: item.display_name } : {}) as RouterModel
   })
 }

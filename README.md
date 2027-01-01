@@ -182,6 +182,10 @@ A new chat starts with the last setting you chose in any chat, including the mod
 
 The app and the plugin carry the same version number. The Router compares the plugin in Claude Code with the one in the app. If they differ or the plugin is missing, a hint with a button appears above the cards. Click it to install the plugin again. A message then reminds you to run `/reload-plugins` in open sessions. In Third-party mode, the hint for a missing plugin stays hidden, because that mode works without it.
 
+## Images
+
+Many free models read text only. The `/router` menu marks models with "reads images" or "no images" if the service reports it, and **Select models** in the settings shows "No images" too. If you send an image to a text-only model, the Router stops the request and names models that can read it. `kilo-auto/free` and `openrouter/free` at Kilo pick a model at random, so the Router sends requests with images to a free Kilo model that reads them.
+
 ## Arrange the cards
 
 The app shows a card for each service you can use: Claude and Codex after sign-in, DeepSeek, Kimi and the other API services with an API key, Ollama and Codex with Pool once you install them. Click **Cards** to show or hide a card yourself. A card you turn on stays visible without a login or key. **Show available services only** returns to the automatic choice.

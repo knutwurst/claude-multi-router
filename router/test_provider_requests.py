@@ -209,6 +209,54 @@ class RequestTests(ProviderRequestTests):
         models, routes = r._all_catalog()
         self.assertEqual([(x['labelOverride'], routes[x['name']]) for x in models if 'NVIDIA' in x['labelOverride']], [('NVIDIA NIM · n', ['nvidia', 'n'])])
 
+    IMAGE = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'AA=='}}
+
+    def kilo(self, **values):
+        models = ['kilo-auto/free', 'text:free', 'openrouter/free', 'eyes:free', 'other:free']
+        r.update_config(lambda c: c.update(dict(kilo_models=models, kilo_free={'checked': time.time(), 'models': models},
+                                                kilo_vision={x: x in ('openrouter/free', 'eyes:free', 'other:free') for x in models}), **values))
+
+    def test_model_list_stores_which_models_read_images(self):
+        rows = [dict(id=name, isFree=True, pricing={'prompt': '0', 'completion': '0'}, **extra) for name, extra in (
+            ('eyes', {'architecture': {'input_modalities': ['text', 'image']}}), ('text', {'architecture': {'input_modalities': ['text']}}),
+            ('unknown', {}), ('odd', {'architecture': {'input_modalities': 'image'}}))]
+        self.catalog['/api/v1/models'] = {'data': rows}
+        r.api_models('kilo')
+        self.assertEqual(r.config()['kilo_vision'], {'eyes': True, 'text': False})
+        self.assertEqual([r.model_details('kilo', x, r.config()).get('vision') for x in ('eyes', 'text', 'unknown')], [True, False, None])
+
+    def test_automatic_model_sends_images_to_a_model_that_reads_them(self):
+        self.kilo()
+        nested = {'type': 'tool_result', 'tool_use_id': 'x', 'content': [self.IMAGE]}
+        for content in ([self.IMAGE], [nested]):
+            self.assertEqual(self.send('kilo', 'kilo-auto/free', messages=[{'role': 'user', 'content': content}])[0], 200)
+            self.assertEqual(self.requests[-1][2]['model'], 'eyes:free')
+        self.send('kilo', 'kilo-auto/free')
+        self.assertEqual(self.requests[-1][2]['model'], 'kilo-auto/free')
+        self.assertTrue(r.model_details('kilo', 'kilo-auto/free', r.config())['vision'])
+
+    def test_automatic_model_tries_the_next_image_model_when_one_is_unavailable(self):
+        self.kilo()
+        self.answers = [(503, {'error': {'message': 'Service Unavailable'}})]
+        self.assertEqual(self.send('kilo', 'kilo-auto/free', messages=[{'role': 'user', 'content': [self.IMAGE]}])[0], 200)
+        self.assertEqual([x[2]['model'] for x in self.requests], ['eyes:free', 'other:free'])
+
+    def test_text_model_refuses_images_and_names_models_that_read_them(self):
+        self.kilo()
+        status, data = self.send('kilo', 'text:free', messages=[{'role': 'user', 'content': [self.IMAGE]}])
+        self.assertEqual((status, self.requests), (400, []))
+        self.assertIn('text:free cannot read images', data.decode())
+        self.assertIn('eyes:free', data.decode())
+
+    def test_model_selection_marks_models_without_image_support(self):
+        self.kilo()
+        with patch.object(r, '_discover_models', return_value=({x: ['text:free', 'eyes:free'] if x == 'kilo' else [] for x, _ in r.catalog_providers()}, None)):
+            row = next(x for x in r.model_options()['providers'] if x['id'] == 'kilo')
+        self.assertEqual({x['id']: x['images'] for x in row['models']}, {'text:free': False, 'eyes:free': True})
+
+    def test_unknown_image_support_is_left_to_the_provider(self):
+        self.assertEqual(self.send(messages=[{'role': 'user', 'content': [self.IMAGE]}])[0], 200)
+
     def test_refused_requests_never_change_the_account(self):
         r.update_config(lambda c: c.update(provider_accounts={'vaaya': {'selected': 'a', 'items': [{'id': 'a', 'title': 'A', 'origin': 'x'}, {'id': 'b', 'title': 'B', 'origin': 'x'}]}}))
         self.answers = [(429, {'error': {'message': 'slow'}})]

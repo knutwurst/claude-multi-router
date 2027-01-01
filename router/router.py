@@ -473,6 +473,7 @@ def api_models(provider='deepseek'):
             c[provider+'_free']={'checked':time.time(),'models':free,'origin':origin}
             sizes={x['id']:x.get('context_length') or x.get('context_window') for x in rows if isinstance(x,dict) and x.get('id') in ids}
             c[provider+'_context']={k:v for k,v in sizes.items() if type(v) is int and v>0}
+            c[provider+'_vision']={x['id']:'image' in x['architecture']['input_modalities'] for x in rows if isinstance(x,dict) and x.get('id') in ids and isinstance(x.get('architecture'),dict) and isinstance(x['architecture'].get('input_modalities'),list)}
     update_config(save)
     refresh_live_limits(provider)
     if blocked:raise ValueError('Free Only is on. '+blocked)
@@ -553,9 +554,20 @@ def free_use(provider,model,c):
     account=provider_account(provider,c)
     return API_PROVIDERS[provider].free_proof=='account' and bool(account) and account['id'] in (c.get('unfunded') or {}).get(provider,[])
 def limit_key(provider,model,c):return model if free_use(provider,model,c) else 'paid:'+model
+def has_images(body):
+    def found(content):return isinstance(content,list) and any(isinstance(x,dict) and (x.get('type')=='image' or x.get('type')=='tool_result' and found(x.get('content'))) for x in content)
+    messages=body.get('messages')
+    return isinstance(messages,list) and any(isinstance(x,dict) and found(x.get('content')) for x in messages)
+def image_models(provider,c,free):
+    vision=c.get(provider+'_vision') or {};shown=visibility(c)
+    return [x for x in c.get(provider+'_models') or [] if vision.get(x) and x in free and x not in API_PROVIDERS[provider].auto_models and _is_visible(shown,provider,x)]
+def reads_images(provider,model,c):
+    if model in API_PROVIDERS[provider].auto_models and image_models(provider,c,free_row(provider,c).get('models',[])):return True
+    return (c.get(provider+'_vision') or {}).get(model)
 def model_details(provider,model,c):
+    vision=reads_images(provider,model,c)
     spec=API_PROVIDERS[provider];free=free_use(provider,model,c);context=spec.contexts.get(model) or (c.get(provider+'_context') or {}).get(model,0)
-    return {**({'free':True} if free else {}),**({'request_cap':spec.request_tokens} if free and spec.request_tokens else {}),**({'context':context} if context else {})}
+    return {**({'free':True} if free else {}),**({'request_cap':spec.request_tokens} if free and spec.request_tokens else {}),**({'context':context} if context else {}),**({} if vision is None else {'vision':vision})}
 def _free_status(provider,c):
     spec=API_PROVIDERS[provider];now=time.time()
     last=next((x.get('requested_model') for x in c.get('activity',[]) if isinstance(x,dict) and x.get('service')==spec.label),None) if isinstance(c.get('activity'),list) else None
@@ -833,10 +845,13 @@ def _all_catalog(discovered=None,hidden=None):
             routes.setdefault(name,route)
     if not models:raise ValueError('No models available. Enable at least one available model in the app.')
     return tier_catalog(models,routes)
+def _image_note(provider,model,c):
+    able=reads_images(provider,model,c) if provider in API_PROVIDERS else None
+    return {} if able is None else {'images':able}
 def model_options():
-    found,_=_discover_models();hidden=visibility()
+    found,_=_discover_models();hidden=visibility();c=config()
     providers=[dict(id=provider,label=label,available=bool(found[provider]),enabled=provider not in hidden['hidden_providers'],
-        models=[dict(id=model,enabled=provider+':'+model not in hidden['hidden_models']) for model in dict.fromkeys(found[provider]+[x.partition(':')[2] for x in hidden['hidden_models'] if x.startswith(provider+':')])]) for provider,label in catalog_providers()]
+        models=[dict(id=model,enabled=provider+':'+model not in hidden['hidden_models'],**_image_note(provider,model,c)) for model in dict.fromkeys(found[provider]+[x.partition(':')[2] for x in hidden['hidden_models'] if x.startswith(provider+':')])]) for provider,label in catalog_providers()]
     providers.append(dict(id='ollama',label='Ollama (local, plugin only)',available=True,enabled='ollama' not in hidden['hidden_providers'],models=[]))
     return {'providers':providers}
 def set_visibility(data):
@@ -1714,7 +1729,7 @@ class Handler(BaseHTTPRequestHandler):
         else:self.wfile.write(data if isinstance(data,bytes) else json.dumps(data).encode())
     def _serve(self,provider,model,body,effort,seen):
         settings=failover_settings(config());origin=(provider,model)
-        if not settings['enabled']:self._forward(provider,model,body,effort,seen);return origin
+        if not settings['enabled']:self._deliver(provider,model,body,effort,seen);return origin
         chat=(chat_key(body),limit_scope(provider,config()));sticky=AFFINITY.get(chat,origin,time.time())
         fallbacks=failover.candidates(settings['chain'],origin)
         if sticky in fallbacks and fallback_allowed(origin,sticky):routes=[sticky,origin,*(x for x in fallbacks if x!=sticky)]
@@ -1723,7 +1738,7 @@ class Handler(BaseHTTPRequestHandler):
         for route in routes:
             if route!=origin and not fallback_allowed(origin,route):continue
             self._switched=route if route!=origin else None
-            try:self._forward(*route,body,effort if effort in model_reasoning_efforts(*route) else None,seen,strict)
+            try:self._deliver(*route,body,effort if effort in model_reasoning_efforts(*route) else None,seen,strict)
             except (ProviderRefusal,urllib.error.HTTPError,RequestTooLarge) as ex:
                 status=ex.status if isinstance(ex,ProviderRefusal) else ex.code if isinstance(ex,urllib.error.HTTPError) else 413
                 if getattr(self,'_reply_started',False) or route==origin and status not in failover.STATUSES:raise
@@ -1735,6 +1750,22 @@ class Handler(BaseHTTPRequestHandler):
             AFFINITY.set(chat,origin,route,time.time())
             return route
         self._switched=None
+        raise first
+    def _deliver(self,provider,model,body,effort,seen,strict=False):
+        if not has_images(body):return self._forward(provider,model,body,effort,seen,strict)
+        # An automatic model can pick one that only reads text, so the Router picks for requests with images.
+        automatic=model in API_PROVIDERS[provider].auto_models;free=refreshed_free_row(provider,config()).get('models',[]) if automatic else []
+        c=config();options=image_models(provider,c,free) if automatic else []
+        if not options:
+            if reads_images(provider,model,c) is not False:return self._forward(provider,model,body,effort,seen,strict)
+            able=[x for x in c.get(provider+'_models') or [] if reads_images(provider,x,c) and _is_visible(visibility(c),provider,x)][:4]
+            raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=f'{model} cannot read images, and this chat contains one. '+(f"Choose a model that can: {', '.join(able)}." if able else 'Choose a model with image support.'))))
+        first=None
+        for option in options:
+            try:return self._forward(provider,option,body,effort if effort in model_reasoning_efforts(provider,option) else None,seen,strict)
+            except ProviderRefusal as ex:
+                if getattr(self,'_reply_started',False) or ex.status not in failover.STATUSES:raise
+                first=first or ex
         raise first
     def _forward(self,provider,model,body,effort,seen,strict=False):
         c=config();self._account=None;options=account_configs(provider,c)

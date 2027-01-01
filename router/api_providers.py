@@ -51,6 +51,7 @@ class ApiProvider:
     efforts: dict = field(default_factory=dict)
     model_prefix: str = ''
     default_model: str = ''
+    auto_models: tuple = ()
     strict_effort: bool = False
     adapter: str = 'anthropic'
     provider_tools: bool = True
@@ -148,7 +149,7 @@ BUILT_IN = {
         note='Keep "Keep going on credit" off in your Vaaya account. The Router cannot check it.'),
     'kilo': _free(
         'Kilo AI Gateway', 'https://ai-gateway.kilo.ai', '/api/v1', 'kilo-auto/free', 'scalemass.fill', 'yellow',
-        provider_tools=False, free_proof='price', free_flag='isFree', affinity_header='X-KiloCode-TaskId',
+        auto_models=('kilo-auto/free', 'openrouter/free'), provider_tools=False, free_proof='price', free_flag='isFree', affinity_header='X-KiloCode-TaskId',
         note='Providers of free models can store your prompts and train on them. Do not send confidential data.'),
     'tokenrouter': _free(
         'TokenRouter', 'https://api.tokenrouter.com', '/v1', 'deepseek/deepseek-v4.1-flash-1214-free', 'point.3.connected.trianglepath.dotted', 'brown',

@@ -200,7 +200,7 @@ export const register: Register = on => {
     const { main } = chat.route
     if (main && e.attachments?.some(item => item.type === 'image')) {
       const model = await getConnection($, chat.endpoint, main).then(connection => showModel($, connection, main)).catch(() => undefined)
-      if (model?.vision === false) return { drop: 'Choose a Router model with image support to send an image.' }
+      if (model?.vision === false) return { drop: `${model.displayName ?? main} cannot read images. Choose a model marked "reads images" with /router.` }
     }
     void refresh($, 'picker').catch(() => undefined)
     const result = await next(e)

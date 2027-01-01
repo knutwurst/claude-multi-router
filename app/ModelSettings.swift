@@ -41,6 +41,11 @@ final class ModelSettings: NSObject {
                 let item = NSButton(checkboxWithTitle: name, target: self, action: #selector(selectionChanged(_:)))
                 item.state = model["enabled"] as? Bool == true ? .on : .off
                 let row = NSStackView(views: [item])
+                if model["images"] as? Bool == false {
+                    let tag = Design.label("No images", size: 11, color: .secondaryLabelColor)
+                    tag.toolTip = "This model reads text only. Requests with an image fail."
+                    row.addArrangedSubview(tag)
+                }
                 row.edgeInsets = NSEdgeInsets(top: 0, left: 22, bottom: 0, right: 0)
                 list.addArrangedSubview(row)
                 entries.append(Entry(provider: id, model: name, button: item))
