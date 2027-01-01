@@ -162,6 +162,10 @@ After a service refuses a request because of a limit, the Router pauses that mod
 
 The switch also works with free accounts. Check the terms first. On 2027-01-01, [OpenRouter](https://openrouter.ai/terms), [Vaaya](https://vaaya.ai/terms) and [TokenRouter](https://www.tokenrouter.com/docs/terms-of-use/) prohibited extra accounts to get around limits, [Kilo](https://kilo.ai/terms) allowed one account per person or company, and [Munito](https://legal.munito.ai/terms) prohibited bypassing usage limits. A service can block your accounts.
 
+### Overloaded models
+
+If a service reports that a model is overloaded, the Router asks again up to six times with growing pauses of 1 to 15 seconds. The chat waits during that time. Cancel the message to stop the attempts. A service can count each attempt as a request. The Router does not repeat a request after a used up limit. With a **Fallback order** in use, it switches to the next model at once.
+
 ### Failover
 
 Failover is off by default. If you turn it on and choose a **Fallback order**, the Router continues with the next model when a service answers with HTTP 429 or 503. The chat stays with that model so its cache keeps working, and the plugin names the new model in the chat. A Free Only chat uses fallbacks with Free Only as well.

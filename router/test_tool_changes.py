@@ -25,6 +25,23 @@ class ToolChangesTest(unittest.TestCase):
         body = {'tools': [tool('Read')], 'messages': [{'role': 'user', 'content': 'hi'}, {'role': 'user', 'content': [text('x')]}]}
         self.assertIs(tool_changes.flatten(body), body)
 
+    def test_effort_set_on_messages_moves_to_the_request(self):
+        form = {'type': 'json_schema', 'schema': {}}
+        body = {'output_config': {'effort': 'high', 'format': form}, 'messages': [
+            {'role': 'user', 'content': 'hi'},
+            {'role': 'system', 'content': [text('rules'), defined('Read')], 'output_config': {'effort': 'medium'}},
+            {'role': 'assistant', 'content': 'hello'},
+            {'role': 'user', 'content': 'more'},
+            {'role': 'system', 'content': [], 'output_config': {'effort': 'low'}}]}
+        flat = tool_changes.flatten(body)
+        self.assertEqual(flat['output_config'], {'effort': 'low', 'format': form})
+        self.assertEqual(flat['messages'], [
+            {'role': 'user', 'content': 'hi'}, {'role': 'system', 'content': [text('rules')]},
+            {'role': 'assistant', 'content': 'hello'}, {'role': 'user', 'content': 'more'}])
+        self.assertEqual(names(flat), ['Read'])
+        self.assertEqual(body['output_config']['effort'], 'high')
+        self.assertEqual(len(body['messages']), 5)
+
     def test_first_claude_code_request_reaches_chat_completions(self):
         mark = {'type': 'ephemeral'}
         body = {'tools': [tool('Read'), tool('DeferredToolPlaceholder', defer_loading=True)], 'messages': [

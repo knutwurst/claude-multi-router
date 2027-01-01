@@ -1,4 +1,4 @@
-import re,os,json,secrets,sys,shutil,tempfile,subprocess,hmac,uuid,time,stat,fcntl,datetime,hashlib,threading,zoneinfo,signal,math
+import re,os,json,secrets,select,socket,sys,shutil,tempfile,subprocess,hmac,uuid,time,stat,fcntl,datetime,hashlib,threading,zoneinfo,signal,math
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
@@ -1680,6 +1680,19 @@ class ProviderRefusal(Exception):
 CHAT_ONLY=set()
 def names_missing_messages_api(data):
     return re.search(r"(not|n't) (support|available)[^.]{0,40}(messages api|/messages)",data.decode(errors='replace'),re.I) is not None
+# Seconds between attempts while a model is overloaded. The chat waits up to 45 seconds plus the time of the attempts.
+RETRY_DELAYS=(1,2,4,8,15,15)
+def retry_wait(status,headers,data):
+    """Returns how long an overloaded service asks to wait (0 without a number), or None if a new attempt does not help."""
+    if status not in (429,502,503,529):return None
+    # HTTP 429 also means a used up limit of the account. Only wording about the model itself counts as overload.
+    if status==429 and not re.search(r'rate-limited upstream|overloaded|high demand|at capacity',data.decode(errors='replace'),re.I):return None
+    try:wait=math.ceil(float((headers or {}).get('Retry-After') or 0))
+    except (ValueError,OverflowError):wait=0
+    return max(0,wait) if wait<=max(RETRY_DELAYS,default=0) else None
+def client_left(connection):
+    try:return bool(select.select([connection],[],[],0)[0]) and connection.recv(1,socket.MSG_PEEK)==b''
+    except (OSError,ValueError):return True
 def provider_request(provider,model,body,effort,origin,key,free=True,spec=None):
     spec=spec or API_PROVIDERS[provider];upstream=dict(body,model=model);_drop_billing_header(upstream)
     headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'}
@@ -1856,36 +1869,54 @@ class Handler(BaseHTTPRequestHandler):
             return provider_request(provider,model,allowed,None if spec.adapter=='openai_chat' and effort=='off' else effort,origin,key,free,spec)
         route=(provider,origin,model);switchable=spec.keychain and spec.adapter=='anthropic'
         if switchable and route in CHAT_ONLY:spec=chat_variant(spec);switchable=False
-        req=build(spec)
+        build(spec)
         if spec.keychain:
             now=time.time();end=ledger().cooldown(scope,limited,now)
             if end:
                 wait=max(1,math.ceil(end-now))
                 raise ProviderRefusal(429,error_body(json.dumps({'error':{'message':f'{spec.label} refused {model} because of a limit. Try again in {wait_text(wait)}.'}}),429),{'Retry-After':str(wait)})
             ledger().start(scope,limited,now,free)
-        res=None
-        try:res=api_open(provider,origin,req,timeout=240)
-        except urllib.error.HTTPError as ex:
-            if not spec.keychain:raise
-            failed=ex;data=ex.read()
+        res=None;settings=failover_settings(c);attempts=0;overloaded=False
+        # With a fallback order, the next model answers at once instead.
+        delays=() if settings['enabled'] and settings['chain'] else RETRY_DELAYS
+        def attempt(spec):
+            nonlocal attempts,overloaded
+            while True:
+                attempts+=1
+                try:return api_open(provider,origin,build(spec),timeout=240),None,b''
+                except urllib.error.HTTPError as ex:
+                    data=ex.read() if spec.keychain else b'';wait=retry_wait(ex.code,ex.headers,data)
+                    overloaded=wait is not None and bool(delays)
+                    if not overloaded or attempts>len(delays):
+                        if not spec.keychain:raise
+                        return None,ex,data
+                end=time.time()+max(wait,delays[attempts-1])
+                while time.time()<end:
+                    if client_left(self.connection):raise ConnectionError('The chat cancelled the request.')
+                    time.sleep(min(0.5,max(0,end-time.time())))
+                if spec.keychain:ledger().start(scope,limited,time.time(),free)
+        res,failed,data=attempt(spec)
         if res is None and switchable:
             named=failed.code in (400,404,405,422,501) and names_missing_messages_api(data)
             if named or failed.code in (404,405,501):
                 other=chat_variant(spec)
-                try:res=api_open(provider,origin,build(other),timeout=240)
-                except urllib.error.HTTPError as ex:
-                    if named or ex.code in (429,503):failed=ex;data=ex.read()
+                try:
+                    res,refusal,answer=attempt(other)
+                    if refusal is not None and (named or refusal.code in (429,503)):failed,data=refusal,answer
+                    elif refusal is not None:overloaded=False
                 except (OSError,ValueError,ProviderRefusal):
                     if named:raise
                 if res is not None:spec=other
                 if res is not None or named:CHAT_ONLY.add(route)
         if res is None:
             ex=failed;status=ex.code if ex.code>=400 else 502;headers={}
-            if status in (429,503):
+            if overloaded and status in (429,503):headers={'Retry-After':'15'}
+            elif status in (429,503):
                 now=time.time();end=ledger().refused(scope,limited,status,dict(ex.headers or {}),data,spec.limits,now)
                 headers={'Retry-After':str(max(1,math.ceil(end-now)))}
             body=error_body(data,status,(key,))
-            if headers:body['error']['message']=f"{spec.label}: {body['error']['message'].rstrip('.')}. Try again in {wait_text(int(headers['Retry-After']))}."
+            if overloaded:body['error']['message']=f"{spec.label}: {model} is overloaded and did not answer after {attempts} attempts. Send the message again or choose another model."
+            elif headers:body['error']['message']=f"{spec.label}: {body['error']['message'].rstrip('.')}. Try again in {wait_text(int(headers['Retry-After']))}."
             raise ProviderRefusal(status,body,headers) from None
         with res:
             mime=res.headers.get('Content-Type','application/json');chat=spec.adapter=='openai_chat'

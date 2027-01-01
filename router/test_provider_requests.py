@@ -78,7 +78,7 @@ class ProviderRequestTests(StateTests):
             request.full_url = request.full_url.replace(origin, self.origin, 1)
             return send(provider, origin, request, timeout)
 
-        for patcher in (patch.object(r, 'api_open', side_effect=local), patch.object(r, 'GUARD', cache_guard.CacheGuard()),
+        for patcher in (patch.object(r, 'RETRY_DELAYS', ()), patch.object(r, 'api_open', side_effect=local), patch.object(r, 'GUARD', cache_guard.CacheGuard()),
                         patch.object(r, 'api_target', side_effect=lambda provider, c: (r.api_origin(provider, c), self.key)),
                         patch.object(r, 'has_key', return_value=True)):
             patcher.start()
@@ -109,6 +109,50 @@ class ProviderRequestTests(StateTests):
             data = answer.read()
         self.headers = dict(answer.getheaders())
         return answer.status, data
+
+
+class RetryTests(ProviderRequestTests):
+    BUSY = (503, {'error': 'Service Unavailable'})
+
+    def setUp(self):
+        super().setUp()
+        patcher = patch.object(r, 'RETRY_DELAYS', (0, 0, 0))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_overloaded_model_is_asked_again(self):
+        upstream = (429, {'error': {'message': 'Provider returned error', 'metadata': {'raw': 'm is temporarily rate-limited upstream.'}}})
+        for provider in ('vaaya', 'nvidia', 'deepseek'):
+            with self.subTest(provider=provider):
+                self.requests.clear()
+                self.answers = [self.BUSY, self.BUSY if provider == 'deepseek' else upstream]
+                self.assertEqual((self.send(provider)[0], len(self.requests)), (200, 3))
+
+    def test_attempts_end_without_a_pause_for_the_next_message(self):
+        self.answers = [self.BUSY] * 4
+        status, data = self.send()
+        self.assertEqual((status, len(self.requests)), (503, 4))
+        self.assertIn('after 4 attempts', json.loads(data)['error']['message'])
+        self.assertEqual(self.send()[0], 200)
+
+    def test_limits_and_other_errors_are_not_repeated(self):
+        for answer in ((429, {'error': {'message': 'Rate limit exceeded: free-models-per-day'}}), (503, {}, {'Retry-After': '300'}), (400, {}), (401, {}), (500, {})):
+            with self.subTest(answer=answer):
+                r.ledger().forget('vaaya')
+                self.requests.clear()
+                self.answers = [answer]
+                self.assertEqual((self.send()[0], len(self.requests)), (answer[0], 1))
+
+    def test_fallback_order_switches_at_once(self):
+        r.set_failover({'enabled': True, 'chain': [['nvidia', 'n']]})
+        self.answers = [self.BUSY]
+        self.assertEqual((self.send()[0], len(self.requests)), (200, 2))
+
+    def test_cancelled_chat_stops_the_attempts(self):
+        self.answers = [self.BUSY] * 4
+        with patch.object(r, 'RETRY_DELAYS', (0.1, 0.1, 0.1)), patch.object(r, 'client_left', return_value=True):
+            self.assertEqual(self.send()[0], 502)
+        self.assertEqual(len(self.requests), 1)
 
 
 class RequestTests(ProviderRequestTests):

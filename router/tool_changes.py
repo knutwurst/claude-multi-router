@@ -1,4 +1,4 @@
-"""Claude Code announces tools inside the chat. Other services only know the plain tool list."""
+"""Claude Code changes tools and reasoning effort inside the chat. Other services only know the plain request fields."""
 
 
 def _name(tool):
@@ -33,7 +33,32 @@ def _uses_changes(content):
 
 
 def flatten(body):
-    """Returns the request with one plain tool list that holds the tools available right now."""
+    """Returns the request with the current tools and reasoning effort in the plain request fields."""
+    return _flatten_tools(_flatten_messages(body))
+
+
+def _flatten_messages(body):
+    """Keeps role and content of each message. The last effort set on a message applies to the request."""
+    messages = body.get('messages') if isinstance(body.get('messages'), list) else []
+    if not any(isinstance(x, dict) and x.keys() - {'role', 'content'} for x in messages):
+        return body
+    out = dict(body)
+    result = []
+    for message in messages:
+        if isinstance(message, dict):
+            config = message.get('output_config')
+            if isinstance(config, dict) and isinstance(config.get('effort'), str):
+                top = out.get('output_config')
+                out['output_config'] = {**(top if isinstance(top, dict) else {}), 'effort': config['effort']}
+            message = {k: message[k] for k in ('role', 'content') if k in message}
+            if message.get('role') == 'system' and not message.get('content'):
+                continue
+        result.append(message)
+    out['messages'] = result
+    return out
+
+
+def _flatten_tools(body):
     messages = body.get('messages') if isinstance(body.get('messages'), list) else []
     tools = [x for x in body.get('tools') or [] if isinstance(x, dict)] if isinstance(body.get('tools'), list) else []
     if not any(x.get('defer_loading') for x in tools) and not any(isinstance(x, dict) and _uses_changes(x.get('content')) for x in messages):
