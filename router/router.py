@@ -3,9 +3,11 @@ from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import urllib.request,urllib.error,urllib.parse
-from sessions import CATALOGS,CODEX_CONFIG,CODEX_INSTRUCTIONS,REPAIR,SESSIONS,BadReply,RequestTooLarge,SessionUnavailable,TurnFailed,Thread,ClaudeThread,image_files,parse_object
+from sessions import CATALOGS,CODEX_CONFIG,CODEX_INSTRUCTIONS,REPAIR,SESSIONS,BadReply,RequestTooLarge,SessionUnavailable,TurnFailed,Thread,ClaudeThread,digest,image_files,parse_object,strip
 from cache_guard import CacheGuard,CacheIgnored
+import credentials
 import ollama
+import openai_chat
 from api_providers import API_PROVIDERS
 import provider_paths as paths
 GUARD=CacheGuard()
@@ -391,8 +393,15 @@ def _run_json_usage(args,**kw):
 def api_origin(provider,c):
     spec=API_PROVIDERS[provider];name=provider+'_endpoint'
     return spec.endpoint if spec.custom else paths.origin(provider_paths(c).get(name,spec.endpoint),key=name)
+def provider_account(provider,c):
+    rows=(c.get('provider_accounts') or {}).get(provider) or {}
+    return next((x for x in rows.get('items',[]) if x['id']==rows.get('selected')),None)
+def _key_name(provider,account):return ':'.join((provider,account['id'],account['origin']))
 def api_target(provider,c):
     spec=API_PROVIDERS[provider];origin=api_origin(provider,c)
+    if spec.keychain:
+        account=provider_account(provider,c)
+        return origin,credentials.load(_key_name(provider,account)) if account and account['origin']==origin else ''
     key=c.get(provider+'_key','') if origin==spec.endpoint else (c.get(provider+'_endpoint_keys') or {}).get(origin,'')
     return origin,key.strip()
 
@@ -400,12 +409,17 @@ class NoProviderRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
 def api_open(provider,origin,request,timeout):
-    if origin==API_PROVIDERS[provider].endpoint:return urllib.request.urlopen(request,timeout=timeout)
+    if origin==API_PROVIDERS[provider].endpoint and not API_PROVIDERS[provider].keychain:return urllib.request.urlopen(request,timeout=timeout)
     return urllib.request.build_opener(NoProviderRedirect()).open(request,timeout=timeout)
 
 def missing_key(provider):return ValueError(API_PROVIDERS[provider].label+' key is missing. Save it in the app first.')
 def has_key(provider='deepseek'):
-    try:return bool(api_target(provider,config())[1])
+    try:
+        c=config()
+        if API_PROVIDERS[provider].keychain:
+            account=provider_account(provider,c)
+            return bool(account) and account['origin']==api_origin(provider,c)
+        return bool(api_target(provider,c)[1])
     except (OSError,ValueError,TypeError,AttributeError):return False
 def selected_model(provider='deepseek'):
     try:return config().get(provider+'_model') or ''
@@ -460,6 +474,15 @@ def set_key(provider='deepseek'):
     if provider not in API_PROVIDERS:raise ValueError('Unknown API service.')
     label=API_PROVIDERS[provider].label;key=sys.stdin.buffer.read().decode().strip()
     if not key:raise ValueError(f'Empty {label} key')
+    if API_PROVIDERS[provider].keychain:
+        c=config();account=provider_account(provider,c)
+        if account is None:add_provider_account(provider,{'title':'Default','key':key});return
+        updated=dict(account,origin=api_origin(provider,c));credentials.save(_key_name(provider,updated),key)
+        def replace(c):
+            rows=c['provider_accounts'][provider];rows['items']=[updated if x['id']==updated['id'] else x for x in rows['items']]
+        update_config(replace)
+        if updated!=account:credentials.delete(_key_name(provider,account))
+        return
     def save(c):
         origin,_=api_target(provider,c)
         keys=c.setdefault(provider+'_endpoint_keys',{})
@@ -471,6 +494,41 @@ def set_key(provider='deepseek'):
                 raise ValueError(f'Use a separate key for each {label} address.')
             keys[origin]=key
     update_config(save)
+def _keychain_provider(provider):
+    if provider not in API_PROVIDERS or not API_PROVIDERS[provider].keychain:raise ValueError('This service has no separate accounts.')
+def add_provider_account(provider,data):
+    _keychain_provider(provider)
+    title,key=(data.get('title'),data.get('key')) if isinstance(data,dict) else (None,None)
+    title=title.strip() if isinstance(title,str) else ''
+    if not 1<=len(title)<=40 or not title.isprintable():raise ValueError('Enter an account name with 1 to 40 characters.')
+    if not isinstance(key,str) or not key.strip():raise ValueError('Enter the API key.')
+    account={'id':secrets.token_hex(4),'title':title,'origin':api_origin(provider,config())}
+    credentials.save(_key_name(provider,account),key.strip())
+    def change(c):
+        rows=c.setdefault('provider_accounts',{}).setdefault(provider,{'items':[]})
+        rows['items'].append(account);rows['selected']=account['id']
+    update_config(change)
+    return {'id':account['id']}
+def select_provider_account(provider,account):
+    _keychain_provider(provider)
+    def change(c):
+        rows=(c.get('provider_accounts') or {}).get(provider) or {}
+        if account not in [x['id'] for x in rows.get('items',[])]:raise ValueError('Unknown account.')
+        rows['selected']=account
+    update_config(change)
+    return {'selected':account}
+def remove_provider_account(provider,account):
+    _keychain_provider(provider);removed=[]
+    def change(c):
+        rows=(c.get('provider_accounts') or {}).get(provider) or {}
+        removed.extend(x for x in rows.get('items',[]) if x['id']==account)
+        if not removed:raise ValueError('Unknown account.')
+        rows['items']=[x for x in rows['items'] if x['id']!=account]
+        if rows.get('selected')==account:rows['selected']=rows['items'][0]['id'] if rows['items'] else None
+        trusted=(c.get('unfunded') or {}).get(provider)
+        if trusted:c['unfunded'][provider]=[x for x in trusted if x!=account]
+    update_config(change);credentials.delete(_key_name(provider,removed[0]))
+    return {'removed':account}
 def save_custom_provider(data):
     allowed={'id','label','base_url','adapter','models'}
     if not isinstance(data,dict) or data.keys()-allowed:raise ValueError('Invalid provider.')
@@ -495,6 +553,7 @@ def save_custom_provider(data):
     update_config(save)
     return {'id':name}
 def remove_custom_provider(name):
+    accounts=((config().get('provider_accounts') or {}).get(name) or {}).get('items',[])
     def change(c):
         row=(c.get('custom_providers') or {}).pop(name,None)
         if row is None:raise ValueError('Unknown provider.')
@@ -514,11 +573,12 @@ def remove_custom_provider(name):
             c['all_models']=[x for x in c.get('all_models',[]) if x not in gone]
             c['all_labels']={k:v for k,v in c.get('all_labels',{}).items() if k not in gone}
     update_config(change)
+    for account in accounts:credentials.delete(_key_name(name,account))
     return {'removed':name}
 def list_providers():
     c=config();rows=c.get('custom_providers') or {}
     return [dict(id=name,label=spec.label,adapter=spec.adapter,base_url=spec.endpoint+spec.models_path.removesuffix('/models'),symbol=spec.symbol,note=spec.note,
-        custom=spec.custom,keychain=spec.keychain,models=rows.get(name,{}).get('models',[])) for name,spec in API_PROVIDERS.items()]
+        custom=spec.custom,keychain=spec.keychain,accounts={'selected':None,'items':[],**{k:[dict(id=x['id'],title=x['title']) for x in v] if k=='items' else v for k,v in ((c.get('provider_accounts') or {}).get(name) or {}).items()}},models=rows.get(name,{}).get('models',[])) for name,spec in API_PROVIDERS.items()]
 def read(p):
     d=json.loads(safe(p).read_bytes())
     if not isinstance(d,dict):raise ValueError(str(p))
@@ -1410,6 +1470,35 @@ def events(msg):
     yield 'message_stop',{}
 def _drop_billing_header(d):
     if isinstance(d.get('system'),list):d['system']=[x for x in d['system'] if not (isinstance(x,dict) and str(x.get('text','')).startswith('x-anthropic-billing-header'))]
+def chat_key(d):
+    user=d.get('metadata').get('user_id') if isinstance(d.get('metadata'),dict) else None
+    return digest([user,strip((d.get('messages') or [None])[0])])
+def error_body(data,status,hidden=()):
+    try:value=json.loads(data);value=value.get('error',value) if isinstance(value,dict) else value
+    except ValueError:value=None
+    message=value.get('message') or value.get('code') if isinstance(value,dict) else value
+    message=message if isinstance(message,str) and message else f'The service returned HTTP {status}.'
+    for key in hidden:
+        if key:message=message.replace(key,'[hidden]')
+    kind={400:'invalid_request_error',401:'authentication_error',403:'permission_error',404:'not_found_error',413:'request_too_large',429:'rate_limit_error',503:'overloaded_error'}.get(status,'api_error')
+    return dict(type='error',error=dict(type=kind,message=message[:500]))
+class ProviderRefusal(Exception):
+    def __init__(self,status,body,headers=None):super().__init__(status);self.status=status;self.body=body;self.headers=headers or {}
+def provider_request(provider,model,body,effort,origin,key):
+    spec=API_PROVIDERS[provider];upstream=dict(body,model=model);_drop_billing_header(upstream)
+    headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'}
+    if spec.keychain:
+        if spec.affinity_header:headers[spec.affinity_header]=chat_key(upstream)
+        upstream.pop('metadata',None)
+    spec.prepare(upstream,model,effort)
+    if spec.adapter=='openai_chat':
+        level=upstream.get('reasoning_effort') or (upstream.get('output_config') or {}).get('effort')
+        payload=openai_chat.to_chat(upstream,model,level if level in spec.efforts.get(model,()) else None,spec.replay_reasoning)
+    else:payload=upstream;headers['anthropic-version']='2023-06-01'
+    payload=json.dumps(payload).encode()
+    if spec.request_bytes and len(payload)>spec.request_bytes:
+        raise RequestTooLarge(f'{spec.label} accepts requests up to {spec.request_bytes//1024} KB. This chat has {len(payload)//1024} KB. Shorten the chat or choose another model.')
+    return urllib.request.Request(origin+spec.messages_path,payload,headers)
 def _body_usage(data):
     try:
         obj=json.loads(data)
@@ -1486,18 +1575,25 @@ class Handler(BaseHTTPRequestHandler):
     def _forward(self,provider,model,body,effort,seen):
         origin,key=api_target(provider,config())
         if not key:raise missing_key(provider)
-        upstream=dict(body,model=model);_drop_billing_header(upstream)
-        API_PROVIDERS[provider].prepare(upstream,model,effort)
-        req=urllib.request.Request(origin+'/anthropic/v1/messages',json.dumps(upstream).encode(),{'Authorization':'Bearer '+key,'Content-Type':'application/json','anthropic-version':'2023-06-01'})
-        with api_open(provider,origin,req,timeout=240) as res:
-            mime=res.headers.get('Content-Type','application/json')
+        spec=API_PROVIDERS[provider];req=provider_request(provider,model,body,effort,origin,key)
+        try:res=api_open(provider,origin,req,timeout=240)
+        except urllib.error.HTTPError as ex:
+            if not spec.keychain:raise
+            status=ex.code if ex.code>=400 else 502
+            raise ProviderRefusal(status,error_body(ex.read(),status,(key,)),dict(ex.headers or {})) from None
+        with res:
+            mime=res.headers.get('Content-Type','application/json');chat=spec.adapter=='openai_chat'
             if 'event-stream' in mime:
-                tap=_UsageTap(res)
+                tap=_UsageTap(openai_chat.ChatStream(res,model) if chat else res)
                 try:self.reply(200,tap,mime)
                 finally:seen.append(tap.usage)
-                if tap.stream_error or not tap.message_stopped:raise ConnectionError(API_PROVIDERS[provider].label+' stream ended before message_stop')
+                if tap.stream_error or not tap.message_stopped:raise ConnectionError(spec.label+' stream ended before message_stop')
             else:
-                data=res.read();seen.append(_body_usage(data));self.reply(200,data,mime)
+                data=res.read()
+                if chat:
+                    try:data=json.dumps(openai_chat.from_chat(json.loads(data),model)).encode()
+                    except ValueError as ex:raise ValueError(str(ex).replace(key,'[hidden]')) from None
+                seen.append(_body_usage(data));self.reply(200,data,mime)
     def do_GET(self):
         started=time.monotonic();activity={}
         if not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+self.server.token):return self.reply(401,{})
@@ -1548,12 +1644,12 @@ class Handler(BaseHTTPRequestHandler):
                 if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',actual):activity['requested_model']=actual
                 name=dict(catalog_providers())[provider]
                 if provider!='claude':d=with_external_rules(d)
-                check=GUARD.before(name,actual,d)
+                check=GUARD.before(name,actual,d) if provider not in API_PROVIDERS or API_PROVIDERS[provider].cache_guard else None
                 if provider in API_PROVIDERS:
                     self._forward(provider,actual,d,requested_effort,seen);failure=False;return
             else:
                 if not path.startswith('/claude'):d=with_external_rules(d)
-                check=GUARD.before(name,d.get('model'),d)
+                check=GUARD.before(name,d.get('model'),d) if service not in API_PROVIDERS or API_PROVIDERS[service].cache_guard else None
             if service in API_PROVIDERS:
                 available=config().get(service+'_models') or api_models(service)
                 if d.get('model') not in available:d['model']=selected_model(service) or available[0]
@@ -1579,6 +1675,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(422,dict(type='error',error=dict(type='invalid_request_error',message=str(ex))))
             elif isinstance(ex,RequestTooLarge):
                 self.reply(413,dict(type='error',error=dict(type='request_too_large',message=str(ex))))
+            elif isinstance(ex,ProviderRefusal):
+                self.reply(ex.status,ex.body)
             elif isinstance(ex,urllib.error.HTTPError):
                 self.reply(ex.code,ex.read())
             else:
@@ -1626,6 +1724,8 @@ if __name__=='__main__':
     elif sys.argv[1]=='providers':print(json.dumps(list_providers(),ensure_ascii=False))
     elif sys.argv[1]=='provider-save':print(json.dumps(save_custom_provider(json.load(sys.stdin))))
     elif sys.argv[1]=='provider-remove' and len(sys.argv)==3:print(json.dumps(remove_custom_provider(sys.argv[2])))
+    elif sys.argv[1]=='provider-account-add' and len(sys.argv)==3:print(json.dumps(add_provider_account(sys.argv[2],json.load(sys.stdin))))
+    elif sys.argv[1] in ('provider-account-select','provider-account-remove') and len(sys.argv)==4:print(json.dumps((select_provider_account if sys.argv[1]=='provider-account-select' else remove_provider_account)(sys.argv[2],sys.argv[3])))
     elif sys.argv[1]=='active-service':print(active_service())
     elif sys.argv[1]=='health-status':
         try:

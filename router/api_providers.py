@@ -67,6 +67,8 @@ class ApiProvider:
 
     def prepare(self, body, model, effort=None):
         allowed = self.efforts.get(model, ())
+        if self.max_output and type(body.get('max_tokens')) is int:
+            body['max_tokens'] = min(body['max_tokens'], self.max_output)
         if effort is not None:
             self.set_effort(body, effort)
         elif self.strict_effort and allowed and isinstance(body.get('output_config'), dict):
@@ -99,7 +101,7 @@ BUILT_IN = {
                  **dict.fromkeys(('kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3'), ('low', 'high', 'max'))}),
     'nvidia': _free(
         'NVIDIA NIM', 'https://integrate.api.nvidia.com', '/v1', 'moonshotai/kimi-k3.1-pro', 'cpu', 'mint',
-        adapter='openai_chat', replay_reasoning=True, efforts={'moonshotai/kimi-k3.1-pro': ('low', 'medium', 'high', 'max')},
+        adapter='openai_chat', replay_reasoning=True, strict_effort=True, efforts={'moonshotai/kimi-k3.1-pro': ('low', 'medium', 'high', 'max')},
         note='Trial credits for testing and evaluation. Do not send confidential data.'),
     'orcarouter': _free(
         'OrcaRouter', 'https://api.orcarouter.ai', '/v1', 'deepseek/deepseek-v4.1-flash-1214-free', 'water.waves', 'cyan',
@@ -111,7 +113,7 @@ BUILT_IN = {
         note='The free router can pick a different model for each chat.'),
     'munito': _free(
         'Munito AI', 'https://api.eu.munito.ai', '/inference/v1', 'deepseek-ai/deepseek-v4.1-flash-1214', 'bolt.fill', 'yellow',
-        free_proof='account', affinity_header='x-session-affinity', request_tokens=256000,
+        free_proof='account', affinity_header='x-session-affinity', request_tokens=256000, strict_effort=True,
         efforts={'deepseek-ai/deepseek-v4.1-flash-1214': ('off', 'low', 'high', 'max')},
         note='The same model costs money on a funded account. Free requests have a limit of 256,000 tokens.'),
     'vaaya': _free(
