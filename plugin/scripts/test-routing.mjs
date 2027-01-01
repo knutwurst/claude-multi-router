@@ -200,6 +200,8 @@ export const update = async (_, one, change) => { states.set(one, change(await r
   assert.match((await rejected('plain', { ok: false, status: 403, headers: {} })).answers[0].deny, /authorization failed/)
   const switched = await rejected('switched', { ok: true, status: 200, headers: { 'X-Router-Provider': 'kilo', 'X-Router-Model': 'kilo-auto/free' } })
   assert.equal(switched.logs.filter(text => text === 'Router failover: this chat continues with kilo-auto/free (kilo).').length, 1, 'a switch is announced once')
+  const account = await rejected('account', { ok: true, status: 200, headers: { 'X-Router-Account': 'Abo 2' } })
+  assert.equal(account.logs.filter(text => text === 'Router failover: this chat continues with account Abo 2.').length, 1)
   console.log('Provider message tests passed')
 
   async function during(id, triggers, requestsToSend) {

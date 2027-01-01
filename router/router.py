@@ -407,6 +407,19 @@ def provider_account(provider,c):
 def limit_scope(provider,c):
     account=provider_account(provider,c)
     return provider+'/'+account['id'] if account else provider
+def account_switch_on(provider,c):return API_PROVIDERS[provider].keychain and (c.get('account_switch') or {}).get(provider) is True
+def set_account_switch(provider,on):
+    _keychain_provider(provider);update_config(lambda c:c.setdefault('account_switch',{}).update({provider:bool(on)}))
+    return {'account_switch':bool(on)}
+def with_account(provider,account,c):
+    accounts=c['provider_accounts']
+    return dict(c,provider_accounts=dict(accounts,**{provider:dict(accounts[provider],selected=account)}))
+def account_configs(provider,model,c,strict=False):
+    selected=provider_account(provider,c)
+    if strict or not selected or not account_switch_on(provider,c) or free_use(provider,model,c):return [c]
+    origin=api_origin(provider,c)
+    others=[with_account(provider,x['id'],c) for x in c['provider_accounts'][provider]['items'] if x['id']!=selected['id'] and x['origin']==origin]
+    return [c,*(x for x in others if not free_use(provider,model,x))]
 def _key_name(provider,account):return ':'.join((provider,account['id'],account['origin']))
 def api_target(provider,c):
     spec=API_PROVIDERS[provider];origin=api_origin(provider,c)
@@ -477,7 +490,8 @@ def fallback_allowed(origin,route):
     c=config();provider,model=route
     if not has_key(provider) or not _is_visible(visibility(c),provider,model):return False
     if free_only_on(origin[0],c) and not free_only_on(provider,c):return False
-    return not (API_PROVIDERS[provider].keychain and ledger().cooldown(limit_scope(provider,c),limit_key(provider,model,c),time.time()))
+    if not API_PROVIDERS[provider].keychain:return True
+    return any(not ledger().cooldown(limit_scope(provider,x),limit_key(provider,model,x),time.time()) for x in account_configs(provider,model,c,free_only_on(origin[0],c)))
 def free_only_on(provider,c):return API_PROVIDERS[provider].keychain and (c.get('free_only') or {}).get(provider) is not False
 def free_service_reason(provider,c):
     spec=API_PROVIDERS[provider];account=provider_account(provider,c)
@@ -669,7 +683,7 @@ def remove_custom_provider(name):
         row=(c.get('custom_providers') or {}).pop(name,None)
         if row is None:raise ValueError('Unknown provider.')
         for key in [x for x in c if x.startswith(name+'_')]:del c[key]
-        for key in ('free_only','unfunded','provider_accounts'):
+        for key in ('free_only','unfunded','account_switch','provider_accounts'):
             if isinstance(c.get(key),dict):c[key].pop(name,None)
         if isinstance(c.get('usage'),dict):c['usage'].pop(row['label'],None)
         stored=c.get('cards')
@@ -690,7 +704,7 @@ def remove_custom_provider(name):
 def list_providers():
     c=config();rows=c.get('custom_providers') or {}
     return [dict(id=name,label=spec.label,adapter=spec.adapter,base_url=spec.endpoint+spec.models_path.removesuffix('/models'),symbol=spec.symbol,note=spec.note,
-        custom=spec.custom,keychain=spec.keychain,free_only=free_only_on(name,c),free_proof=spec.free_proof,unfunded=(c.get('unfunded') or {}).get(name,[]),free_reason=free_service_reason(name,c) if free_only_on(name,c) else '',accounts={'selected':None,'items':[],**{k:[dict(id=x['id'],title=x['title']) for x in v] if k=='items' else v for k,v in ((c.get('provider_accounts') or {}).get(name) or {}).items()}},models=rows.get(name,{}).get('models',[]),available_models=c.get(name+'_models',[]) if has_key(name) else []) for name,spec in API_PROVIDERS.items()]
+        custom=spec.custom,keychain=spec.keychain,account_switch=account_switch_on(name,c),free_only=free_only_on(name,c),free_proof=spec.free_proof,unfunded=(c.get('unfunded') or {}).get(name,[]),free_reason=free_service_reason(name,c) if free_only_on(name,c) else '',accounts={'selected':None,'items':[],**{k:[dict(id=x['id'],title=x['title']) for x in v] if k=='items' else v for k,v in ((c.get('provider_accounts') or {}).get(name) or {}).items()}},models=rows.get(name,{}).get('models',[]),available_models=c.get(name+'_models',[]) if has_key(name) else []) for name,spec in API_PROVIDERS.items()]
 def read(p):
     d=json.loads(safe(p).read_bytes())
     if not isinstance(d,dict):raise ValueError(str(p))
@@ -1690,6 +1704,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status);self.send_header('Content-Type',mime)
         for name,value in (headers or {}).items():self.send_header(name,value)
         if getattr(self,'_switched',None):self.send_header('X-Router-Provider',self._switched[0]);self.send_header('X-Router-Model',self._switched[1])
+        if getattr(self,'_account',None):self.send_header('X-Router-Account',' '.join(self._account.encode('ascii','ignore').decode().split()) or 'another account')
         self._reply_started=True
         self.end_headers()
         if hasattr(data,'read1'):
@@ -1723,7 +1738,25 @@ class Handler(BaseHTTPRequestHandler):
         self._switched=None
         raise first
     def _forward(self,provider,model,body,effort,seen,strict=False):
-        c=config();origin,key=api_target(provider,c)
+        c=config();self._account=None;options=account_configs(provider,model,c,strict)
+        if len(options)==1:return self._send(provider,model,body,effort,seen,strict,c)
+        chat=(chat_key(body),'account');origin=(limit_scope(provider,c),model);sticky=AFFINITY.get(chat,origin,time.time())
+        options.sort(key=lambda x:(limit_scope(provider,x),model)!=sticky);first=None
+        for option in options:
+            account=provider_account(provider,option);self._account=account['title'] if option is not c else None
+            try:self._send(provider,model,body,effort,seen,strict,option)
+            except ProviderRefusal as ex:
+                if option is c and ex.status!=429:raise
+                if ex.status==429 and (first is None or int(ex.headers['Retry-After'])<int(first.headers['Retry-After'])):first=ex
+                continue
+            except (OSError,ValueError):
+                if getattr(self,'_reply_started',False) or option is c:raise
+                continue
+            return AFFINITY.set(chat,origin,(limit_scope(provider,option),model),time.time())
+        self._account=None
+        raise first
+    def _send(self,provider,model,body,effort,seen,strict,c):
+        origin,key=api_target(provider,c)
         if not key:raise missing_key(provider)
         spec=API_PROVIDERS[provider];guarded=spec.keychain and (strict or free_only_on(provider,c));reason=free_block(provider,model,c) if guarded else ''
         if reason:raise ProviderRefusal(403,dict(type='error',error=dict(type='permission_error',message='Free Only blocked this request: '+reason)))
@@ -1906,6 +1939,7 @@ if __name__=='__main__':
     elif sys.argv[1]=='provider-save':print(json.dumps(save_custom_provider(json.load(sys.stdin))))
     elif sys.argv[1]=='provider-remove' and len(sys.argv)==3:print(json.dumps(remove_custom_provider(sys.argv[2])))
     elif sys.argv[1]=='free-only' and len(sys.argv)==4 and sys.argv[3] in ('on','off'):print(json.dumps(set_free_only(sys.argv[2],sys.argv[3]=='on')))
+    elif sys.argv[1]=='account-switch' and len(sys.argv)==4 and sys.argv[3] in ('on','off'):print(json.dumps(set_account_switch(sys.argv[2],sys.argv[3]=='on')))
     elif sys.argv[1]=='confirm-unfunded' and len(sys.argv)==5 and sys.argv[4] in ('on','off'):print(json.dumps(confirm_unfunded(sys.argv[2],sys.argv[3],sys.argv[4]=='on')))
     elif sys.argv[1]=='failover':print(json.dumps(failover_settings(config())))
     elif sys.argv[1]=='set-failover':print(json.dumps(set_failover(json.load(sys.stdin))))

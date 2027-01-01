@@ -29,6 +29,7 @@ final class APIProviders: NSObject {
         let custom: Bool
         let keychain: Bool
         let free_only: Bool
+        let account_switch: Bool
         let free_proof: String?
         let free_reason: String
         let unfunded: [String]
@@ -128,13 +129,20 @@ final class APIProviders: NSObject {
                 self?.run(["confirm-unfunded", provider.id, account, on ? "on" : "off"], done: on ? "Account confirmed." : "Confirmation removed.")
             })
         }
+        if provider.accounts.items.count > 1 {
+            list.append(.init(title: "Switch accounts at a limit", detail: provider.free_only ? "Works only for paid use. Turn off Free Only to use it." : "Continues a paid chat with your next account when the service reports a limit (HTTP 429). Free models stay on the selected account.",
+                              checked: { [weak self] in self?.current?.account_switch ?? false }) { [weak self] in
+                let on = !provider.account_switch
+                self?.run(["account-switch", provider.id, on ? "on" : "off"], done: on ? "Account switch is on." : "Account switch is off.")
+            })
+        }
         list.append(.init(title: "Failover for all services", detail: "Continues with the next model below if a service reports a limit (HTTP 429 or 503). A fallback sends the whole chat to another company.",
                           checked: { [weak self] in self?.failover.enabled ?? false }) { [weak self] in
             guard let self else { return }
             self.saveFailover(enabled: !self.failover.enabled, chain: self.failover.chain)
         })
         let account = provider.accounts.items.first { $0.id == provider.accounts.selected }
-        list.append(.init(title: "Account", detail: account.map { "In use: \($0.title). Limits count for each account. You choose which one the Router uses." } ?? "No API key saved. Keys are stored in the macOS Keychain.",
+        list.append(.init(title: "Account", detail: account.map { "In use: \($0.title). Limits count for each account." } ?? "No API key saved. Keys are stored in the macOS Keychain.",
                           button: account?.title ?? "Add key", menu: { [weak self] in self?.accountMenu(provider) ?? [] }) {})
         if provider.custom {
             list.append(.init(title: "Custom provider", detail: provider.adapter == "openai_chat" ? "OpenAI-compatible API" : "Anthropic-compatible API", button: "Change", menu: { [weak self] in

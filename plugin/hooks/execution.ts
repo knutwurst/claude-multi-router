@@ -121,7 +121,8 @@ const switched = new Map<string, string>()
 
 function announceSwitch($: EngineInterface, run: Run, response: HttpResponse): void {
   const provider = header(response.headers, 'x-router-provider')
-  const target = provider && `${header(response.headers, 'x-router-model')} (${provider})`
+  const account = header(response.headers, 'x-router-account')
+  const target = [provider && `${header(response.headers, 'x-router-model')} (${provider})`, account && `account ${account}`].filter(Boolean).join(', ')
   if (!target || switched.get(run.sessionId) === target) return
   switched.set(run.sessionId, target)
   try { $.ui.log(`Router failover: this chat continues with ${target}.`, { to: 'transcript' }) } catch {}

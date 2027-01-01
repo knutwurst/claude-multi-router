@@ -160,5 +160,69 @@ class FailoverTests(ProviderRequestTests):
                 r.set_failover(value)
 
 
+class AccountSwitchTests(ProviderRequestTests):
+    def setUp(self):
+        super().setUp()
+        self.keys = {'a': 'key-a', 'b': 'key-b', 'c': 'key-c'}
+        items = [{'id': x, 'title': 'Abo ' + x, 'origin': r.API_PROVIDERS['vaaya'].endpoint} for x in 'abc']
+        r.update_config(lambda c: c.update(provider_accounts={'vaaya': {'selected': 'a', 'items': items}}))
+        for patcher in (patch.object(r, 'AFFINITY', failover.Affinity()),
+                        patch.object(r, 'api_target', side_effect=lambda provider, c: (r.api_origin(provider, c), self.keys.get((r.provider_account(provider, c) or {}).get('id'), KEY)))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        r.set_account_switch('vaaya', True)
+
+    def used(self):
+        return [x[1]['Authorization'][-1] for x in self.requests]
+
+    def test_off_by_default_and_listed(self):
+        r.set_account_switch('vaaya', False)
+        self.answers = [LIMIT]
+        self.assertEqual((self.send('vaaya', 'paid')[0], self.used()), (429, ['a']))
+        self.assertEqual({x['id']: x['account_switch'] for x in r.list_providers()}['vaaya'], False)
+        with self.assertRaises(ValueError):
+            r.set_account_switch('deepseek', True)
+
+    def test_switches_on_a_limit_and_keeps_the_chat_there(self):
+        self.answers = [LIMIT]
+        self.assertEqual(self.send('vaaya', 'paid')[0], 200)
+        self.assertEqual(self.headers['X-Router-Account'], 'Abo b')
+        r.ledger().forget('vaaya')
+        self.assertEqual(self.send('vaaya', 'paid')[0], 200)
+        self.assertEqual(self.used(), ['a', 'b', 'b'])
+        self.send('vaaya', 'paid', messages=[{'role': 'user', 'content': 'new chat'}])
+        self.assertEqual(self.used()[-1], 'a')
+        self.assertNotIn('X-Router-Account', self.headers)
+        self.assertEqual(r.config()['provider_accounts']['vaaya']['selected'], 'a')
+
+    def test_free_use_never_switches(self):
+        self.answers = [LIMIT]
+        self.assertEqual((self.send('vaaya', 'm')[0], self.used()), (429, ['a']))
+        r.update_config(lambda c: c.update(free_only={}))
+        self.assertEqual((self.send('vaaya', 'm')[0], self.used()), (429, ['a']))
+
+    def test_other_errors_stay_on_the_selected_account(self):
+        for status in (400, 401, 403, 500, 503):
+            r.ledger().forget('vaaya')
+            self.requests.clear()
+            self.answers = [(status, {'error': {'message': 'x'}})]
+            self.assertEqual((self.send('vaaya', 'paid')[0], self.used()), (status, ['a']))
+
+    def test_broken_account_is_skipped_and_the_shortest_wait_is_reported(self):
+        self.answers = [(429, {}, {'Retry-After': '300'}), (401, {}), (429, {}, {'Retry-After': '30'})]
+        self.assertEqual((self.send('vaaya', 'paid')[0], self.used()), (429, ['a', 'b', 'c']))
+        self.assertIn(int(self.headers['Retry-After']), (29, 30))
+
+    def test_accounts_come_before_another_company(self):
+        r.set_failover({'enabled': True, 'chain': [['nvidia', 'n']]})
+        self.answers = [LIMIT]
+        self.send('vaaya', 'paid')
+        self.assertNotIn('X-Router-Provider', self.headers)
+        self.answers = [LIMIT, LIMIT]
+        self.assertEqual(self.send('vaaya', 'paid')[0], 200)
+        self.assertEqual(self.headers['X-Router-Provider'], 'nvidia')
+        self.assertNotIn('X-Router-Account', self.headers)
+
+
 if __name__ == '__main__':
     unittest.main()
