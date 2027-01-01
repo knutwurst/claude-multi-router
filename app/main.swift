@@ -7,19 +7,25 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private var window: NSWindow!
     private let dashboardView = NSView()
     private lazy var popup = DashboardPopup(anchor: statusItem.button)
-    private let detachButton = NSButton(title: "", target: nil, action: nil)
+    private let detachButton = Design.iconButton("macwindow.on.rectangle", "Open in a separate window")
     private let dashboardStatus = NSTextField(labelWithString: "")
     private let usageView = UsageOverview()
-    private let cardsButton = NSButton(title: "Cards", target: nil, action: nil)
-    private let refreshButton = NSButton(title: "Refresh", target: nil, action: nil)
-    private let modelsButton = NSButton(title: "Select models", target: nil, action: nil)
-    private let resetButton = NSButton(title: "Reset usage totals", target: nil, action: nil)
+    private let editButton = Design.iconButton("pencil", "Edit cards", toolTip: "Edit cards: show, hide and arrange them")
+    private let refreshButton = Design.iconButton("arrow.clockwise", "Refresh", toolTip: "Load usage, limits and models again (Command-R)")
+    private let automaticButton = NSButton(title: "Show available services only", target: nil, action: nil)
+    private let doneButton = NSButton(title: "Done", target: nil, action: nil)
+    private let byline = About.link("by Knutwurst", to: About.repository)
+    private let headerRow = NSStackView()
+    private let header = NSStackView()
+    private var widths: [NSLayoutConstraint] = []
+    private var statusWidth: NSLayoutConstraint?
+    private var changingColumns = false
     private let activitySpinner = Design.spinner()
     private let modelSettings = ModelSettings()
     private let providerSettings = ProviderSettings()
     private let ollamaSettings = OllamaSettings()
     private var desktopDirectories: [String] = []
-    private let quitButton = NSButton(title: "Quit Router", target: nil, action: nil)
+    private let quitButton = NSButton(title: "Stop and Quit", target: nil, action: nil)
     private let closeButton = NSButton(title: "Close", target: nil, action: nil)
     private let modeControl = NSSegmentedControl(labels: ["Plugin mode", "Third-party mode"], trackingMode: .selectOne, target: nil, action: nil)
     private let gatewayDot = StatusDot()
@@ -39,7 +45,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async { [weak self] in self?.refreshDashboard(nil) }
             }
             modeControl.isEnabled = !actionInProgress && currentMode >= 0
-            for button in [refreshButton, modelsButton, resetButton] { button.isEnabled = !actionInProgress }
+            for button in [refreshButton, usageView.resetButton] { button.isEnabled = !actionInProgress }
             if actionInProgress { activitySpinner.startAnimation(nil) } else { activitySpinner.stopAnimation(nil) }
         }
     }
@@ -52,6 +58,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private var limitsLoadInProgress = false
     private var limitsLoaded = Date.distantPast
     private let backgroundMode = CommandLine.arguments.contains("--background")
+    private let columnsKey = "RouterColumns"
     private let showDockKey = "RouterShowDockIcon"
     private let startPoolKey = "RouterStartPoolApp"
 
@@ -190,7 +197,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         gatewayLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let gateway = NSStackView(views: [gatewayDot, gatewayLabel])
         gateway.spacing = 8
-        let name = NSStackView(views: [title, About.link("by Knutwurst", to: About.repository)])
+        let name = NSStackView(views: [title, byline])
         name.alignment = .firstBaseline
         name.spacing = 8
         let identity = NSStackView(views: [name, gateway])
@@ -203,53 +210,58 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         modeControl.setToolTip("Claude Desktop keeps your usual profile, projects and chats. You choose other models with /router in Claude Code.", forSegment: 0)
         modeControl.setToolTip("Claude Desktop switches to its third-party version with a separate profile. All its requests go through the Router.", forSegment: 1)
         showMode()
-        let gear = NSButton(title: "", target: self, action: #selector(settingsAction(_:)))
-        gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")?.withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
-        gear.bezelStyle = .rounded
-        gear.contentTintColor = .labelColor
-        gear.toolTip = "Settings (Command-comma)"
-        gear.setAccessibilityLabel("Settings")
-        gear.widthAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
-        detachButton.image = NSImage(systemSymbolName: "macwindow.on.rectangle", accessibilityDescription: "Open in a separate window")?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
-        detachButton.bezelStyle = .rounded
-        detachButton.contentTintColor = .labelColor
-        detachButton.toolTip = "Open in a separate window"
-        detachButton.setAccessibilityLabel("Open in a separate window")
-        detachButton.target = self
-        detachButton.action = #selector(showWindow(_:))
-        detachButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
-        let header = NSStackView(views: [identity, NSView(), modeControl, detachButton, gear])
-        header.alignment = .centerY
-        header.setCustomSpacing(12, after: modeControl)
+        let gear = Design.iconButton("gearshape", "Settings", toolTip: "Settings (Command-comma)")
+        for (button, action) in [(gear, #selector(settingsAction(_:))), (detachButton, #selector(showWindow(_:))), (editButton, #selector(editAction(_:))), (refreshButton, #selector(refreshDashboard(_:)))] {
+            button.target = self
+            button.action = action
+        }
+        let tools = NSStackView(views: [editButton, refreshButton, detachButton, gear])
+        tools.spacing = 6
+        for view in [identity, NSView(), modeControl, tools] { headerRow.addArrangedSubview(view) }
+        headerRow.alignment = .centerY
+        headerRow.setCustomSpacing(12, after: modeControl)
+        header.addArrangedSubview(headerRow)
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 12
 
         usageView.onAccountAction = { [weak self] in self?.changeAccount($0) }
         usageView.onKeyAction = { [weak self] in self?.keyAction($0, label: $1) }
         usageView.onCardsChange = { [weak self] in self?.saveCards($0) }
         usageView.onOllamaAction = { [weak self] in self?.ollamaCardAction($0) }
         usageView.onPluginInstall = { [weak self] in self?.installPlugin() }
-        usageView.onResize = { [weak self] in self?.fitDashboard() }
+        usageView.onResize = { [weak self] in if self?.changingColumns == false { self?.fitDashboard() } }
 
-        for (button, action) in [(cardsButton, #selector(cardsAction(_:))), (modelsButton, #selector(modelsAction(_:))), (refreshButton, #selector(refreshDashboard(_:))), (resetButton, #selector(resetUsage(_:))), (quitButton, #selector(quit(_:))), (closeButton, #selector(closeWindow(_:)))] {
+        for (button, action) in [(automaticButton, #selector(automaticCards(_:))), (doneButton, #selector(editAction(_:))), (quitButton, #selector(quit(_:))), (closeButton, #selector(closeWindow(_:)))] {
             button.target = self
             button.action = action
             button.bezelStyle = .rounded
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        cardsButton.toolTip = "Choose which cards appear here"
-        modelsButton.toolTip = "Choose which services and models appear in the list"
-        refreshButton.toolTip = "Load usage, limits and models again (Command-R)"
+        usageView.resetButton.target = self
+        usageView.resetButton.action = #selector(resetUsage(_:))
+        automaticButton.toolTip = "Shows a card for each service you can use and hides the rest"
+        doneButton.keyEquivalent = "\r"
         refreshButton.keyEquivalent = "r"
         refreshButton.keyEquivalentModifierMask = .command
-        resetButton.toolTip = "Set request and token totals to zero and start a new counting period"
-        quitButton.toolTip = "Stops the Router"
+        quitButton.toolTip = "Stops the Router and closes the app"
         closeButton.toolTip = "Closes this window. The Router keeps running in the menu bar."
         closeButton.keyEquivalent = "\r"
         dashboardStatus.font = .systemFont(ofSize: 12)
         dashboardStatus.textColor = .secondaryLabelColor
         dashboardStatus.lineBreakMode = .byTruncatingTail
         dashboardStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let footer = NSStackView(views: [cardsButton, modelsButton, refreshButton, resetButton, NSView(), About.coffeeButton(), quitButton, closeButton])
-        footer.alignment = .centerY
+        let actions = NSStackView(views: [About.coffeeButton("Donate"), NSView(), closeButton, quitButton])
+        let editing = NSStackView(views: [automaticButton, NSView(), doneButton])
+        editing.isHidden = true
+        let footer = NSStackView(views: [actions, editing])
+        footer.orientation = .vertical
+        usageView.onEditing = { [weak self] on in
+            actions.isHidden = on
+            editing.isHidden = !on
+            self?.editButton.contentTintColor = on ? .controlAccentColor : .labelColor
+            self?.fitDashboard()
+        }
         // Messages share the "Usage since" line, where long errors have room.
         let status = NSStackView(views: [activitySpinner, dashboardStatus])
         status.spacing = 6
@@ -268,11 +280,23 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         NSLayoutConstraint.activate([
             root.leadingAnchor.constraint(equalTo: content.leadingAnchor), root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             status.trailingAnchor.constraint(equalTo: usageView.trailingAnchor), status.centerYAnchor.constraint(equalTo: usageView.topAnchor, constant: 8),
-            status.widthAnchor.constraint(lessThanOrEqualToConstant: 530),
             root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            header.widthAnchor.constraint(equalToConstant: Design.width), footer.widthAnchor.constraint(equalToConstant: Design.width),
-            usageView.widthAnchor.constraint(equalToConstant: Design.width)
+            headerRow.widthAnchor.constraint(equalTo: header.widthAnchor),
+            actions.widthAnchor.constraint(equalTo: footer.widthAnchor), editing.widthAnchor.constraint(equalTo: footer.widthAnchor)
         ])
+        widths = [header, footer, usageView].map { $0.widthAnchor.constraint(equalToConstant: Design.width(columns: 2)) }
+        let limit = status.widthAnchor.constraint(lessThanOrEqualToConstant: 530)
+        statusWidth = limit
+        NSLayoutConstraint.activate(widths + [limit])
+        for isRight in [false, true] {
+            let handle = ColumnHandle(isRight: isRight, begin: { [weak self] in self?.usageView.columns ?? 2 }) { [weak self] in self?.dragColumns($0, keepsRightEdge: $1) }
+            content.addSubview(handle)
+            NSLayoutConstraint.activate([
+                handle.widthAnchor.constraint(equalToConstant: 8), handle.topAnchor.constraint(equalTo: content.topAnchor), handle.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+                isRight ? handle.trailingAnchor.constraint(equalTo: content.trailingAnchor) : handle.leadingAnchor.constraint(equalTo: content.leadingAnchor)
+            ])
+        }
+        layoutColumns(savedColumns)
         window.setContentSize(content.fittingSize)
         window.center()
     }
@@ -293,7 +317,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         main.addItem(appMenuItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Claude Multi Router", action: #selector(aboutAction(_:)), keyEquivalent: "").target = self
-        appMenu.addItem(withTitle: "Buy me a coffee", action: #selector(donateAction(_:)), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Donate", action: #selector(donateAction(_:)), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings", action: #selector(settingsAction(_:)), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())
@@ -310,13 +334,50 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         app.mainMenu = main
     }
 
+    private var savedColumns: Int { UserDefaults.standard.object(forKey: columnsKey) as? Int ?? 2 }
+
+    /// The header moves the mode switch to its own line when one column leaves no room for it.
+    private func layoutColumns(_ wanted: Int, on screen: NSScreen? = nil) {
+        let room = (screen ?? NSScreen.main)?.visibleFrame.width ?? 1280
+        let most = Int((room - 16 - 2 * Design.margin + Design.gap) / (Design.cardWidth + Design.gap))
+        let columns = max(1, min(wanted, most))
+        let width = Design.width(columns: columns), narrow = columns == 1
+        widths.forEach { $0.constant = width }
+        statusWidth?.constant = narrow ? width : width - 238
+        byline.isHidden = narrow
+        if narrow != (modeControl.superview === header) {
+            modeControl.removeFromSuperview()
+            if narrow { header.addArrangedSubview(modeControl) } else {
+                headerRow.insertArrangedSubview(modeControl, at: 2)
+                headerRow.setCustomSpacing(12, after: modeControl)
+            }
+        }
+        usageView.setColumns(columns)
+    }
+
+    private func dragColumns(_ wanted: Int, keepsRightEdge: Bool) {
+        let before = usageView.columns
+        // The height changes along the way, which would move the edge that has to stay.
+        changingColumns = true
+        layoutColumns(wanted, on: dashboardView.window?.screen)
+        changingColumns = false
+        guard usageView.columns != before else { return }
+        UserDefaults.standard.set(usageView.columns, forKey: columnsKey)
+        fitDashboard(keepsRightEdge: keepsRightEdge)
+    }
+
+    @objc private func editAction(_ sender: Any?) { usageView.isEditing.toggle() }
+    @objc private func automaticCards(_ sender: Any?) { usageView.showAvailableCards() }
+
     private var dashboardIsVisible: Bool { window.isVisible || popup.isVisible }
 
     /// Opens the popup. A visible window stays in use, and so does the window for people who keep a Dock icon.
     @objc private func showDashboard(_ sender: Any?) {
         guard !window.isVisible, !UserDefaults.standard.bool(forKey: showDockKey), popup.canOpen else { showWindow(sender); return }
+        usageView.isEditing = false
         detachButton.isHidden = false
         closeButton.isHidden = true
+        layoutColumns(savedColumns, on: statusItem.button?.window?.screen)
         popup.open(dashboardView)
         refreshDashboardData()
     }
@@ -329,6 +390,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         if window.contentView !== dashboardView {
             dashboardView.removeFromSuperview()
             window.contentView = dashboardView
+            layoutColumns(savedColumns, on: window.screen)
             window.setContentSize(dashboardView.fittingSize)
         }
         app.activate(ignoringOtherApps: true)
@@ -362,7 +424,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         var lines = [active > 0 ? (active == 1 ? "1 request is running. Quitting cuts off its answer." : "\(active) requests are running. Quitting cuts off their answers.") : "Chats that use the Router stop working until you open the app again."]
         if !models.isEmpty { lines.append("Ollama stops too and unloads \(models.joined(separator: " and ")). If it is writing an answer, that answer is cut off.") }
         lines.append("The Router keeps running in the menu bar when you close its window. Choose Cancel to keep it running.")
-        Design.confirm(active > 0 ? "A model is still working. Quit anyway?" : "Quit Claude Multi Router?", detail: lines.joined(separator: "\n\n"), action: "Quit Router", destructive: true, in: dialogWindow) { [weak self] accepted in
+        Design.confirm(active > 0 ? "A model is still working. Quit anyway?" : "Quit Claude Multi Router?", detail: lines.joined(separator: "\n\n"), action: "Stop and Quit", destructive: true, in: dialogWindow) { [weak self] accepted in
             self?.quitRequested = false
             if accepted { self?.app.terminate(nil) }
         }
@@ -376,9 +438,9 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             menu.addItem(withTitle: "Settings", action: #selector(settingsAction(_:)), keyEquivalent: ",").target = self
             menu.addItem(.separator())
             menu.addItem(withTitle: "About Claude Multi Router", action: #selector(aboutAction(_:)), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "Buy me a coffee", action: #selector(donateAction(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Donate", action: #selector(donateAction(_:)), keyEquivalent: "").target = self
             menu.addItem(.separator())
-            menu.addItem(withTitle: "Quit Router", action: #selector(quit(_:)), keyEquivalent: "q").target = self
+            menu.addItem(withTitle: "Stop and Quit", action: #selector(quit(_:)), keyEquivalent: "q").target = self
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         } else if window.isVisible, window.attachedSheet == nil, window.occlusionState.contains(.visible) {
             closeWindow(sender)
@@ -397,8 +459,6 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             if case .success(let raw) = result, version == self.cardsVersion { self.usageView.render(raw) }
         }
     }
-
-    @objc private func cardsAction(_ sender: NSButton) { usageView.showCardsMenu(sender) }
 
     private func ollamaCardAction(_ action: String) {
         let starts = action == "start"
@@ -436,14 +496,16 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     }
 
     /// Keeps the top edge in place when cards appear or disappear.
-    private func fitDashboard() {
+    private func fitDashboard(keepsRightEdge: Bool = false) {
         dashboardView.layoutSubtreeIfNeeded()
         let size = dashboardView.fittingSize
         if window.contentView === dashboardView {
             var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
-            frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+            var x = keepsRightEdge ? window.frame.maxX - frame.width : window.frame.minX
+            if frame.width != window.frame.width, let area = window.screen?.visibleFrame { x = max(area.minX, min(x, area.maxX - frame.width)) }
+            frame.origin = NSPoint(x: x, y: window.frame.maxY - frame.height)
             window.setFrame(frame, display: true)
-        } else { popup.fit(dashboardView) }
+        } else { popup.fit(dashboardView, keepsRightEdge: keepsRightEdge) }
     }
 
     private func refreshLimits() {
@@ -666,8 +728,9 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             switch result {
             case .success(let raw):
                 self.setStatus("", detail: "")
-                guard self.dashboardIsVisible else { return }
-                if !self.modelSettings.show(raw, in: self.popup.isVisible ? self.popup : self.window, save: { [weak self] in self?.saveModels($0) }) {
+                let parent = self.dialogWindow
+                guard parent.isVisible else { return }
+                if !self.modelSettings.show(raw, in: parent, save: { [weak self] in self?.saveModels($0) }) {
                     self.setStatus("Could not load models", detail: "The router returned an invalid list.", failed: true)
                 }
             case .failure(let error):
@@ -782,6 +845,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
                 guard let self else { return false }
                 return UserDefaults.standard.bool(forKey: self.showDockKey)
             }) { [weak self] in self?.toggleDockIcon(nil) },
+            .init(title: "Models in the menus", detail: "Hide services and models you don't use from /router and Third-party mode.", button: "Select models") { [weak self] in self?.modelsAction(nil) },
             .init(title: "Claude Code plugin", detail: pluginDetail, button: usageView.pluginState == "outdated" ? "Update plugin" : "Install plugin") { [weak self] in self?.installPluginAction(nil) },
             .init(title: "Original configuration", detail: "Bring back the Claude files saved before the first mode change.", button: "Restore") { [weak self] in self?.restoreAction(nil) },
         ], providers: [

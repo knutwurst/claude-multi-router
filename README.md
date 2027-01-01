@@ -168,7 +168,7 @@ A fallback sends the whole chat to another company. Free services can store prom
 
 ## Choose the models in the list
 
-Click **Select models** in the app. Clear the checkbox of a service or a single model and save. Disabled entries disappear from the plugin picker and from Third-party mode, and the gateway rejects requests for them. For example, leave only **Codex** checked to hide Claude and DeepSeek.
+Open **Settings > General** and click **Select models**. Clear the checkbox of a service or a single model and save. Disabled entries disappear from the plugin picker and from Third-party mode, and the gateway rejects requests for them. For example, leave only **Codex** checked to hide Claude and DeepSeek.
 
 Keep at least one Third-party model enabled. **Ollama** controls the local Ollama models that the plugin adds. In Third-party mode, restart Claude Desktop to load the new list.
 
@@ -188,9 +188,11 @@ Many free models read text only. The `/router` menu marks models with "reads ima
 
 ## Arrange the cards
 
-The app shows a card for each service you can use: Claude and Codex after sign-in, DeepSeek, Kimi and the other API services with an API key, Ollama and Codex with Pool once you install them. Click **Cards** to show or hide a card yourself. A card you turn on stays visible without a login or key. **Show available services only** returns to the automatic choice.
+The app shows a card for each service you can use: Claude and Codex after sign-in, DeepSeek, Kimi and the other API services with an API key, Ollama and Codex with Pool once you install them. Click the pencil at the top to edit the cards: the red minus hides a card, the green plus shows a hidden one. Click **Done** when you finish. A card you turn on stays visible without a login or key. **Show available services only** returns to the automatic choice.
 
-Drag a card to move it, or right-click it and choose **Move back**, **Move forward** or **Hide**. Hiding a card changes the dashboard only. Use **Select models** to turn off a service.
+Drag a card to move it, or right-click it and choose **Move back**, **Move forward** or **Hide**. Hiding a card changes the dashboard only. Use **Select models** in the settings to turn off a service.
+
+Drag the left or right edge of the popup or window to change its width. The cards arrange themselves in one, two, three or more columns, and the app remembers your choice.
 
 ## Load local models
 
@@ -232,7 +234,7 @@ Open Settings from the gear or press Command-comma. Each provider page shows the
 
 DeepSeek and Kimi use HTTPS APIs. Save a separate key after selecting a custom address. Use a loopback address for Ollama. Stop Router-managed Ollama before changing its executable, model folder or address. If you installed an earlier version of the Claude Code plugin, install the bundled update from General and run `/reload-plugins` before using a custom Ollama address in Claude Code.
 
-In the main window, **Reset usage totals** starts a new counting period. It keeps recent request history and provider limits. Account changes and provider limit resets do not reset these totals.
+The eraser next to "Usage since" resets the usage totals and starts a new counting period. It keeps recent request history and provider limits. Account changes and provider limit resets do not reset these totals.
 
 ## Workflow rules for external models
 

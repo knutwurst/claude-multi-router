@@ -19,9 +19,9 @@ final class AccountAction: NSObject {
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
 final class UsageOverview: NSView {
-    private static let gridTop = 24.0, gap = 10.0, cardHeight = 214.0
+    private static let gridTop = 24.0, gap = Double(Design.gap), cardHeight = 214.0
     /// Space the header, the footer and the window margins need next to the cards.
-    private static let surroundings = 170.0
+    private static let surroundings = 200.0
     private let grid = FlippedView()
     private let scroller = NSScrollView()
     private let sinceLabel = Design.label("", size: 12, weight: .medium, color: .secondaryLabelColor)
@@ -30,12 +30,31 @@ final class UsageOverview: NSView {
     private var cardViews: [CardView] = []
     private var dragging = false
     private var waiting: String?
+    private(set) var columns = 2
+    private var width: Double { Design.width(columns: columns) }
+    let resetButton = NSButton(title: "", target: nil, action: nil)
+    /// Shows the remove buttons and the hidden cards.
+    var isEditing = false {
+        didSet {
+            guard isEditing != oldValue else { return }
+            redraw()
+            updateLine()
+            onEditing?(isEditing)
+        }
+    }
+    var onEditing: ((Bool) -> Void)?
     private var contentHeight = UsageOverview.gridTop + UsageOverview.cardHeight * 2 + UsageOverview.gap
 
     override init(frame frameRect: NSRect) {
-        super.init(frame: NSRect(x: 0, y: 0, width: Design.width, height: contentHeight))
+        super.init(frame: NSRect(x: 0, y: 0, width: Design.width(columns: 2), height: contentHeight))
         sinceLabel.frame = NSRect(x: -2, y: 0, width: 230, height: 16)
         addSubview(sinceLabel)
+        resetButton.image = NSImage(systemSymbolName: "eraser", accessibilityDescription: "Reset usage totals")?.withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        resetButton.isBordered = false
+        resetButton.contentTintColor = .secondaryLabelColor
+        resetButton.toolTip = "Reset usage totals: sets requests and tokens to zero and starts a new counting period"
+        resetButton.setAccessibilityLabel("Reset usage totals")
+        addSubview(resetButton)
         pluginLabel.alignment = .right
         pluginButton.target = self
         pluginButton.action = #selector(installPlugin(_:))
@@ -56,7 +75,7 @@ final class UsageOverview: NSView {
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
-    override var intrinsicContentSize: NSSize { NSSize(width: Design.width, height: contentHeight) }
+    override var intrinsicContentSize: NSSize { NSSize(width: width, height: contentHeight) }
 
     var onAccountAction: ((AccountAction) -> Void)?
     var onKeyAction: ((String, String) -> Void)?
@@ -65,8 +84,9 @@ final class UsageOverview: NSView {
     var onPluginInstall: (() -> Void)?
     private(set) var pluginState = ""
     /// Messages and the running installation use the same line, so the hint makes room for them.
-    var hidesPluginHint = false { didSet { updatePluginHint() } }
+    var hidesPluginHint = false { didSet { updateLine() } }
     private var pluginHint = false
+    private var sinceLine = ""
     private(set) var pluginVersion: String?
     private let pluginLabel = Design.label("", size: 12, weight: .medium, color: Design.warning)
     private let pluginButton = NSButton(title: "", target: nil, action: nil)
@@ -90,46 +110,91 @@ final class UsageOverview: NSView {
         return formatter
     }()
     private var lastSnapshot = ""
+    /// Stays available for a redraw while a card change is being saved.
+    private var shownSnapshot = ""
     func render(_ raw: String) {
         guard !dragging else { waiting = raw; return }
         guard raw != lastSnapshot else { return }
         guard let data = raw.data(using: .utf8),
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         lastSnapshot = raw
+        shownSnapshot = raw
         accounts = object["accounts"] as? [String: Any] ?? [:]
         poolLimits = object["pool_limits"] as? [String: Any]
         poolInstalled = object["pool_installed"] as? Bool != false
         let since = object["since"] as? String ?? ""
-        sinceLabel.stringValue = since.isEmpty ? "" : "Usage since \(sinceText(since))"
+        sinceLine = since.isEmpty ? "" : "Usage since \(sinceText(since))"
         showPlugin(object["plugin"] as? [String: Any] ?? [:])
         cards = (object["cards"] as? [[String: Any]] ?? []).compactMap(CardInfo.init)
         if let state = object["ollama"] as? [String: Any] { ollama = state }
         let rows = normalize(object["services"] as? [[String: Any]] ?? [])
         let activity = object["activity"] as? [[String: Any]] ?? []
-        let visible = cards.filter(\.visible)
+        let visible = cards.filter(\.visible), hidden = cards.filter { !$0.visible }
         grid.subviews.forEach { $0.removeFromSuperview() }
         cardViews = visible.enumerated().map { index, info in
             let row = rows.first { $0["name"] as? String == info.service } ?? [:]
             let view = card(info, row, activity: activity, frame: slot(index))
             view.onDrag = { [weak self] in self?.drag($0, $1) }
             view.contextMenu = { [weak self] in self?.contextMenu(for: info) ?? NSMenu() }
+            if isEditing { view.edit(removeButton: BadgeButton(card: info.id, service: info.service, adds: false, target: self, action: #selector(toggleCard(_:)))) }
             grid.addSubview(view)
             return view
         }
-        let addsTile = visible.isEmpty || (visible.count % 2 == 1 && visible.count < cards.count)
-        if addsTile { grid.addSubview(AddCardTile(frame: slot(visible.count), target: self, action: #selector(showCardsMenu(_:)))) }
-        resize(rows: (visible.count + (addsTile ? 1 : 0) + 1) / 2)
+        let addsTile = !isEditing && (visible.isEmpty || (visible.count % columns != 0 && !hidden.isEmpty))
+        if addsTile { grid.addSubview(AddCardTile(frame: slot(visible.count), target: self, action: #selector(startEditing(_:)))) }
+        let lines = (visible.count + (addsTile ? 1 : 0) + columns - 1) / columns
+        var height = Double(lines) * (Self.cardHeight + Self.gap)
+        if isEditing, !hidden.isEmpty {
+            let heading = Design.label("Hidden cards", size: 12, weight: .medium, color: .secondaryLabelColor)
+            heading.frame = NSRect(x: -2, y: height + 4, width: width, height: 16)
+            grid.addSubview(heading)
+            height += 26
+            let step = Double(HiddenCardTile.height) + Self.gap
+            for (index, info) in hidden.enumerated() {
+                let frame = NSRect(x: slot(index % columns).minX, y: height + Double(index / columns) * step, width: Design.cardWidth, height: HiddenCardTile.height)
+                grid.addSubview(HiddenCardTile(info: info, frame: frame, target: self, action: #selector(toggleCard(_:))))
+            }
+            height += Double((hidden.count + columns - 1) / columns) * step
+        }
+        resize(height: max(Double(HiddenCardTile.height), height - Self.gap))
+        updateLine()
+    }
+
+    func setColumns(_ count: Int) {
+        guard count != columns else { return }
+        columns = count
+        invalidateIntrinsicContentSize()
+        redraw()
+        updateLine()
+    }
+
+    @objc private func startEditing(_ sender: Any?) { isEditing = true }
+
+    @objc private func toggleCard(_ sender: BadgeButton) {
+        guard let info = cards.first(where: { $0.id == sender.card }) else { return }
+        setVisible(info, !info.visible)
+    }
+
+    func showAvailableCards() { saveCards(order: cards.map(\.id), shown: [:]) }
+
+    /// The line above the cards holds the counting period and the plugin hint. One column only has room for one of them.
+    private func updateLine() {
+        updatePluginHint()
+        sinceLabel.stringValue = isEditing ? "Drag cards to arrange them" : sinceLine
+        let covered = columns == 1 && (hidesPluginHint || !pluginLabel.isHidden)
+        sinceLabel.isHidden = covered
+        resetButton.isHidden = covered || isEditing || sinceLine.isEmpty
+        resetButton.frame = NSRect(x: sinceLabel.fittingSize.width, y: -1, width: 20, height: 18)
     }
 
     private func showPlugin(_ plugin: [String: Any]) {
         pluginState = plugin["state"] as? String ?? ""
         pluginVersion = plugin["version"] as? String
         pluginHint = plugin["hint"] as? Bool == true
-        updatePluginHint()
     }
 
     private func updatePluginHint() {
-        let hidden = !pluginHint || hidesPluginHint
+        let hidden = !pluginHint || hidesPluginHint || isEditing
         pluginLabel.isHidden = hidden
         pluginButton.isHidden = hidden
         guard !hidden else { return }
@@ -137,8 +202,10 @@ final class UsageOverview: NSView {
         pluginLabel.stringValue = !outdated ? "The Claude Code plugin is not installed" : pluginVersion == About.version ? "The plugin files do not match this app" : "Plugin \(pluginVersion ?? "?") does not match app \(About.version)"
         pluginButton.title = outdated ? "Update plugin" : "Install plugin"
         pluginButton.sizeToFit()
-        pluginButton.setFrameOrigin(NSPoint(x: Design.width - pluginButton.frame.width + 4, y: -4))
-        pluginLabel.frame = NSRect(x: 240, y: 0, width: pluginButton.frame.minX - 246, height: 16)
+        pluginButton.setFrameOrigin(NSPoint(x: width - pluginButton.frame.width + 4, y: -4))
+        let start = columns == 1 ? 0.0 : 240
+        pluginLabel.frame = NSRect(x: start, y: 0, width: pluginButton.frame.minX - 6 - start, height: 16)
+        pluginLabel.toolTip = pluginLabel.stringValue
     }
 
     @objc private func installPlugin(_ sender: Any?) { onPluginInstall?() }
@@ -151,18 +218,16 @@ final class UsageOverview: NSView {
     }
 
     private func slot(_ index: Int) -> NSRect {
-        let width = (Design.width - Self.gap) / 2
-        return NSRect(x: Double(index % 2) * (width + Self.gap), y: Double(index / 2) * (Self.cardHeight + Self.gap), width: width, height: Self.cardHeight)
+        NSRect(x: Double(index % columns) * (Design.cardWidth + Self.gap), y: Double(index / columns) * (Self.cardHeight + Self.gap), width: Design.cardWidth, height: Self.cardHeight)
     }
 
     /// Grows with the number of cards and scrolls when the screen is too low for all of them.
-    private func resize(rows: Int) {
-        let full = Double(rows) * (Self.cardHeight + Self.gap) - Self.gap
+    private func resize(height full: Double) {
         let screen = window?.screen ?? NSScreen.main
         let room = max(Self.cardHeight, (screen?.visibleFrame.height ?? 900) - Self.surroundings - Self.gridTop)
-        grid.setFrameSize(NSSize(width: Design.width, height: full))
+        grid.setFrameSize(NSSize(width: width, height: full))
         let height = min(full, room)
-        scroller.frame = NSRect(x: 0, y: Self.gridTop, width: Design.width, height: height)
+        scroller.frame = NSRect(x: 0, y: Self.gridTop, width: width, height: height)
         guard contentHeight != Self.gridTop + height else { return }
         contentHeight = Self.gridTop + height
         invalidateIntrinsicContentSize()
@@ -263,22 +328,6 @@ final class UsageOverview: NSView {
         menu.addItem(.separator())
         menu.addItem(item("Hide \(info.service)") { [weak self] in self?.setVisible(info, false) })
         return menu
-    }
-
-    @objc func showCardsMenu(_ sender: NSView) {
-        let menu = NSMenu()
-        for info in cards {
-            let entry = item(info.service + (info.missing.map { " (\($0))" } ?? "")) { [weak self] in self?.setVisible(info, !info.visible) }
-            entry.state = info.visible ? .on : .off
-            menu.addItem(entry)
-        }
-        menu.addItem(.separator())
-        menu.addItem(item("Show available services only", enabled: cards.contains { !$0.automatic }) { [weak self] in
-            guard let self else { return }
-            self.saveCards(order: self.cards.map(\.id), shown: [:])
-        })
-        menu.addItem(item("Drag a card to move it", enabled: false) {})
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 4 : -4), in: sender)
     }
 
     private func sinceText(_ value: String) -> String {
@@ -471,7 +520,7 @@ final class UsageOverview: NSView {
             }
             return
         }
-        let state = Design.label(!enabled ? "Turned off in Select models" : ollamaBusy ?? "Running on this Mac", size: 11, color: .secondaryLabelColor)
+        let state = Design.label(!enabled ? "Turned off in Settings" : ollamaBusy ?? "Running on this Mac", size: 11, color: .secondaryLabelColor)
         state.alignment = .right
         let stop = running && enabled && ollama["managed"] as? Bool == true ? ollamaButton("Stop", in: content) : nil
         state.frame = NSRect(x: 110, y: 6, width: (stop.map { $0.frame.minX - 6 } ?? content.bounds.width + 2) - 110, height: 15)
@@ -602,9 +651,8 @@ final class UsageOverview: NSView {
     }
 
     func redraw() {
-        let snapshot = lastSnapshot
         lastSnapshot = ""
-        render(snapshot)
+        render(shownSnapshot)
     }
 
     /// The most common window gets a meter, up to two others a text line. The tooltip lists all of them.

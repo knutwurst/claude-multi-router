@@ -56,6 +56,19 @@ final class CardView: Surface {
     }
     required init?(coder: NSCoder) { nil }
 
+    /// While editing, the controls of the card rest and only the remove button reacts.
+    private var removeButton: NSButton?
+    func edit(removeButton button: NSButton) {
+        removeButton = button
+        button.setFrameOrigin(NSPoint(x: bounds.width - button.frame.width - 8, y: 8))
+        subviews.forEach { $0.alphaValue = 0.45 }
+        addSubview(button)
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let removeButton, let hit = super.hitTest(point) else { return super.hitTest(point) }
+        return hit.isDescendant(of: removeButton) ? hit : self
+    }
+
     override func mouseDown(with event: NSEvent) { onDrag?(self, event) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() }
@@ -69,7 +82,78 @@ final class CardView: Surface {
     }
 }
 
-/// Fills a free place in the grid and opens the list of cards.
+/// Red minus or green plus, as in the widget editor of macOS.
+final class BadgeButton: NSButton {
+    let card: String
+    init(card: String, service: String, adds: Bool, target: AnyObject, action: Selector) {
+        self.card = card
+        super.init(frame: NSRect(x: 0, y: 0, width: 26, height: 26))
+        self.target = target
+        self.action = action
+        isBordered = false
+        title = ""
+        let label = adds ? "Show \(service)" : "Hide \(service)"
+        image = NSImage(systemSymbolName: adds ? "plus.circle.fill" : "minus.circle.fill", accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 19, weight: .medium).applying(.init(paletteColors: [.white, adds ? .systemGreen : .systemRed])))
+        imagePosition = .imageOnly
+        toolTip = label
+        setAccessibilityLabel(label)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// A hidden card in the editor.
+final class HiddenCardTile: Surface {
+    static let height: CGFloat = 46
+    init(info: CardInfo, frame: NSRect, target: AnyObject, action: Selector) {
+        super.init(frame: frame)
+        let icon = IconTile(symbol: info.symbol, tint: info.tint, label: info.service)
+        icon.setFrameOrigin(NSPoint(x: 12, y: 10))
+        let title = Design.label(info.service, size: 13, weight: .medium)
+        title.frame = NSRect(x: 46, y: info.missing == nil ? 15 : 7, width: frame.width - 90, height: 17)
+        let button = BadgeButton(card: info.id, service: info.service, adds: true, target: target, action: action)
+        button.setFrameOrigin(NSPoint(x: frame.width - button.frame.width - 10, y: 10))
+        for view in [icon, title, button] as [NSView] { addSubview(view) }
+        if let missing = info.missing {
+            let note = Design.label(missing.prefix(1).uppercased() + missing.dropFirst(), size: 11, color: .secondaryLabelColor)
+            note.frame = NSRect(x: 46, y: 24, width: frame.width - 90, height: 15)
+            addSubview(note)
+        }
+    }
+    required init?(coder: NSCoder) { nil }
+}
+
+/// Changes the number of columns when dragged. It works in the borderless popup as well as in the window.
+final class ColumnHandle: NSView {
+    private let isRight: Bool
+    private let begin: () -> Int
+    private let change: (Int, Bool) -> Void
+
+    init(isRight: Bool, begin: @escaping () -> Int, change: @escaping (Int, Bool) -> Void) {
+        self.isRight = isRight
+        self.begin = begin
+        self.change = change
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        toolTip = "Drag to change the number of columns"
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        let start = NSEvent.mouseLocation.x, columns = begin()
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), next.type != .leftMouseUp {
+            let distance = (NSEvent.mouseLocation.x - start) * (isRight ? 1 : -1)
+            change(columns + Int((distance / (Design.cardWidth + Design.gap)).rounded()), !isRight)
+        }
+    }
+}
+
+/// Fills a free place in the grid and opens the editor.
 final class AddCardTile: NSButton {
     init(frame: NSRect, target: AnyObject, action: Selector) {
         super.init(frame: frame)

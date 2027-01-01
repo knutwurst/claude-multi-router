@@ -1,7 +1,9 @@
 import AppKit
 
 enum Design {
-    static let width: CGFloat = 768
+    static let cardWidth: CGFloat = 379
+    static let gap: CGFloat = 10
+    static func width(columns: Int) -> CGFloat { CGFloat(columns) * (cardWidth + gap) - gap }
     static let margin: CGFloat = 22
 
     static func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor, digits: Bool = false) -> NSTextField {
@@ -30,6 +32,17 @@ enum Design {
         field.isSelectable = false
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return field
+    }
+
+    static func iconButton(_ symbol: String, _ label: String, toolTip: String? = nil) -> NSButton {
+        let button = NSButton(title: "", target: nil, action: nil)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+        button.bezelStyle = .rounded
+        button.contentTintColor = .labelColor
+        button.toolTip = toolTip ?? label
+        button.setAccessibilityLabel(label)
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
+        return button
     }
 
     static func spinner() -> NSProgressIndicator {
