@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  Use Codex, DeepSeek, Kimi, Ollama and Claude models in Claude Code and Claude Desktop, controlled from the menu bar of your Mac.
+  Use Codex, DeepSeek, Kimi, Ollama, Claude and other API models in Claude Code and Claude Desktop, controlled from the menu bar of your Mac.
 </p>
 
 <p align="center">
@@ -38,6 +38,7 @@
 The Router runs a small gateway on your Mac. Claude Code sends its requests there, and the gateway passes them to the service you picked. You keep your usual Claude Code tools and permissions, and choose a model for each chat with `/router`.
 
 - Codex and Claude Code run through your own logins. DeepSeek and Kimi use your API keys, Ollama runs on your Mac.
+- You can connect NVIDIA NIM, OrcaRouter, OpenRouter, Munito AI, Vaaya, Kilo AI Gateway, TokenRouter and your own OpenAI- or Anthropic-compatible services, free or paid.
 - The menu bar popup shows tokens, errors, cache share and the 5-hour and 7-day limits.
 - You can add several Claude and Codex accounts and switch between them on the card.
 - If a service charges a long chat again instead of using its cache, the card turns red. After two misses in a row the Router stops the next request.
@@ -93,6 +94,7 @@ You need macOS 13 or newer and Python 3.9 or newer. If Python is missing, run `x
 | Claude Code | The `claude` CLI with a Pro, Max, Team or Enterprise login |
 | DeepSeek | An API key, saved under Settings > DeepSeek |
 | Kimi | An API key from platform.kimi.ai, saved under Settings > Kimi |
+| Other API services | An API key, saved under Settings > API Providers |
 | Ollama | The Ollama app |
 | Codex with Pool | CodexPool, see below |
 
@@ -119,6 +121,47 @@ Use the switch at the top of the app window to change the mode. A click on the m
 
 I tested both plugin cases with the Claude Code CLI and local test servers. I have not tested the plugin inside a running Claude Desktop in Third-party mode.
 
+## API Providers
+
+Open Settings > **API Providers**, pick a service and choose **Add key**. The Router stores these keys in the macOS Keychain. You can save several accounts for a service and select the one to use. The Router does not switch accounts on its own.
+
+**Add provider** connects any other service with an OpenAI-compatible or Anthropic-compatible HTTPS API. Enter its address and choose whether you allow paid requests. The Router loads the model list from the service. Enter model IDs yourself if the service has no list.
+
+### Free Only
+
+Free Only is on for a new provider. The Router then sends a request only if it has proof that the model is free, and it refuses tools that run on the provider's servers. Turn Free Only off to use paid models.
+
+| Service | Proof the Router accepts |
+|---|---|
+| OrcaRouter, OpenRouter, Vaaya, Kilo AI Gateway, your own services | The service lists the model with a price of 0. Kilo must also mark it as free. |
+| Munito AI | You confirm that the account has no balance and no billing |
+| NVIDIA NIM, TokenRouter | None. Turn Free Only off to use them. |
+
+The Router reuses a price check for up to an hour and cannot see your billing settings. A price change or an account option such as "Keep going on credit" at Vaaya can still cost you money. Set a spending limit at the service if it offers one.
+
+### Free limits
+
+I checked these limits on 2027-01-01. Services change them, so follow the links for the current values.
+
+| Service | Free limits |
+|---|---|
+| [OrcaRouter](https://docs.orcarouter.ai/routing/free-models) | 50 requests per day and 10 per minute for the default model |
+| [OpenRouter](https://openrouter.ai/docs/api/reference/limits) | 50 requests per day, or 1,000 after you buy credits, and 20 per minute |
+| [Munito AI](https://docs.munito.ai/rate-limits) | 1,000,000 tokens per day, 250,000 input tokens, 2,000 output tokens and 2.5 requests per minute, 256,000 tokens per request |
+| [Vaaya](https://vaaya.ai/free-llm-api) | 200,000 tokens per day, 30 requests per minute, 512 KB per request, 8,192 output tokens |
+| [Kilo AI Gateway](https://kilo.ai/docs/gateway/usage-and-billing) | No published numbers |
+| NVIDIA NIM, TokenRouter | No fixed numbers in the Router |
+
+The cards show what the service reports. If it reports nothing, they show the documented limit and the use counted on this Mac. Point at a card to see the source, the largest free request and the context window of the model. A model can have a context of a million tokens while the free plan accepts a fraction of it per request.
+
+After a service refuses a request because of a limit, the Router pauses that model until the reset time. Several keys do not add up to a higher limit in the Router.
+
+### Failover
+
+Failover is off by default. If you turn it on and choose a **Fallback order**, the Router continues with the next model when a service answers with HTTP 429 or 503. The chat stays with that model so its cache keeps working, and the plugin names the new model in the chat. A Free Only chat uses fallbacks with Free Only as well.
+
+A fallback sends the whole chat to another company. Free services can store prompts and train on them, so read their terms before you send confidential code.
+
 ## Choose the models in the list
 
 Click **Select models** in the app. Clear the checkbox of a service or a single model and save. Disabled entries disappear from the plugin picker and from Third-party mode, and the gateway rejects requests for them. For example, leave only **Codex** checked to hide Claude and DeepSeek.
@@ -137,7 +180,7 @@ The app and the plugin carry the same version number. The Router compares the pl
 
 ## Arrange the cards
 
-The app shows a card for each service you can use: Claude and Codex after sign-in, DeepSeek and Kimi with an API key, Ollama and Codex with Pool once you install them. Click **Cards** to show or hide a card yourself. A card you turn on stays visible without a login or key. **Show available services only** returns to the automatic choice.
+The app shows a card for each service you can use: Claude and Codex after sign-in, DeepSeek, Kimi and the other API services with an API key, Ollama and Codex with Pool once you install them. Click **Cards** to show or hide a card yourself. A card you turn on stays visible without a login or key. **Show available services only** returns to the automatic choice.
 
 Drag a card to move it, or right-click it and choose **Move back**, **Move forward** or **Hide**. Hiding a card changes the dashboard only. Use **Select models** to turn off a service.
 
@@ -155,12 +198,13 @@ The app keeps your data in `~/Library/Application Support/Claude Multi Router`, 
 
 | File | Content |
 |---|---|
-| `config.json` | API keys, gateway token, model and card selection, usage counters |
+| `config.json` | API keys for DeepSeek and Kimi, gateway token, model and card selection, usage counters |
 | `plugin.json` | Port, gateway token and the Ollama switch for the plugin |
+| `limits.json` | Request counts and pauses of the API providers |
 | `local.json` | Optional paths that you create yourself |
 | `original/` | Claude Desktop configuration saved before the first mode change |
 
-The app limits these files to your user account. Do not share them.
+The app limits these files to your user account. Do not share them. Keys from **API Providers** are in the macOS Keychain under "Claude Multi Router". Programs that run under your user account can read them there.
 
 If you run Claude with custom profile folders, create `local.json` and restart the app. Use absolute paths and leave out the keys you do not need:
 
@@ -184,7 +228,7 @@ In the main window, **Reset usage totals** starts a new counting period. It keep
 
 ## Workflow rules for external models
 
-To share rules with Codex, DeepSeek, Kimi and Codex Pool workers, set `external_rules_file` in the Router's `local.json` to the absolute path of your `CLAUDE.md`. Add one pair of markers on their own lines:
+To share rules with Codex, DeepSeek, Kimi, the API providers and Codex Pool workers, set `external_rules_file` in the Router's `local.json` to the absolute path of your `CLAUDE.md`. Add one pair of markers on their own lines:
 
 ```markdown
 <!-- router:external-rules -->
@@ -251,11 +295,11 @@ Set the same version in `VERSION`, `plugin/package.json`, `plugin/package-lock.j
 
 ## Uninstall
 
-Select **Plugin mode** and turn off the login item. Remove the plugin with the commands in the [plugin guide](plugin/README.md#uninstall), then delete the app and its data folder.
+Select **Plugin mode** and turn off the login item. Remove the plugin with the commands in the [plugin guide](plugin/README.md#uninstall), then delete the app and its data folder. To delete saved keys, remove the accounts under **API Providers** first.
 
 ## Disclaimer
 
-This is an independent project. It is not affiliated with or endorsed by Anthropic, OpenAI, DeepSeek, Moonshot AI or Ollama. You use your own accounts and keys, and the terms of each service apply.
+This is an independent project. It is not affiliated with or endorsed by Anthropic, OpenAI, DeepSeek, Moonshot AI, Ollama, NVIDIA, OrcaRouter, OpenRouter, Munito AI, Vaaya, Kilo or TokenRouter. You use your own accounts and keys, and the terms of each service apply.
 
 ## Credits
 
