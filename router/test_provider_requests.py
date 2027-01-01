@@ -257,6 +257,59 @@ class RequestTests(ProviderRequestTests):
     def test_unknown_image_support_is_left_to_the_provider(self):
         self.assertEqual(self.send(messages=[{'role': 'user', 'content': [self.IMAGE]}])[0], 200)
 
+    NO_MESSAGES = (400, {'error': {'message': 'This model does not support the messages API, please use any of: chat_completions'}})
+
+    def test_chat_completions_replace_an_unsupported_messages_api(self):
+        self.kilo()
+        tools = [{'type': 'web_search_20250305', 'name': 'web_search'}, {'name': 'Read', 'input_schema': {'type': 'object'}}]
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                r.CHAT_ONLY.clear()
+                self.requests.clear()
+                self.answers = [self.NO_MESSAGES]
+                status, data = self.send('kilo', 'text:free', tools=tools, stream=stream)
+                self.assertEqual(status, 200)
+                self.assertIn(b'message', data)
+                self.assertEqual([x[0] for x in self.requests], ['/api/v1/messages', '/api/v1/chat/completions'])
+                self.assertEqual([x['function']['name'] for x in self.requests[1][2]['tools']], ['Read'])
+                self.send('kilo', 'text:free')
+                self.assertEqual(self.requests[-1][0], '/api/v1/chat/completions')
+                self.send('kilo', 'eyes:free')
+                self.assertEqual(self.requests[-1][0], '/api/v1/messages')
+
+    def test_missing_messages_path_falls_back(self):
+        for status in (404, 405, 501):
+            with self.subTest(status=status):
+                r.CHAT_ONLY.clear()
+                self.requests.clear()
+                self.answers = [(status, b'Not Found')]
+                self.assertEqual(self.send()[0], 200)
+                self.assertEqual(len(self.requests), 2)
+
+    def test_first_error_stays_when_chat_completions_fail_too(self):
+        r.CHAT_ONLY.clear()
+        self.answers = [(404, {'error': {'message': 'Unknown model m'}}), (404, {'error': {'message': 'other'}})]
+        status, data = self.send()
+        self.assertEqual(status, 404)
+        self.assertIn('Unknown model m', data.decode())
+        self.assertFalse(r.CHAT_ONLY)
+
+    def test_limit_of_chat_completions_is_reported(self):
+        r.CHAT_ONLY.clear()
+        self.answers = [self.NO_MESSAGES, (429, {'error': {'message': 'slow down'}}, {'Retry-After': '20'})]
+        status, data = self.send()
+        self.assertEqual(status, 429)
+        self.assertIn('slow down', data.decode())
+
+    def test_other_errors_do_not_fall_back(self):
+        r.CHAT_ONLY.clear()
+        for status in (400, 401, 403, 429, 500, 503):
+            with self.subTest(status=status), patch.object(r, 'ledger', return_value=r.ledger()):
+                self.requests.clear()
+                self.answers = [(status, {'error': {'message': 'messages: text is too long'}})]
+                self.send(model=f'm{status}')
+                self.assertEqual(len(self.requests), 1)
+
     def test_refused_requests_never_change_the_account(self):
         r.update_config(lambda c: c.update(provider_accounts={'vaaya': {'selected': 'a', 'items': [{'id': 'a', 'title': 'A', 'origin': 'x'}, {'id': 'b', 'title': 'B', 'origin': 'x'}]}}))
         self.answers = [(429, {'error': {'message': 'slow'}})]

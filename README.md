@@ -127,6 +127,8 @@ Open Settings > **API Providers**, pick a service and choose **Add key**. The Ro
 
 **Add provider** connects any other service with an OpenAI-compatible or Anthropic-compatible HTTPS API. Enter its address and choose whether you allow paid requests. The Router loads the model list from the service. Enter model IDs yourself if the service has no list.
 
+Some services offer a model through Chat Completions only. If the Messages API of an API provider rejects the model or does not exist, the Router repeats the request through Chat Completions and uses it for that model until you restart the app. DeepSeek and Kimi use their Messages API without this fallback.
+
 ### Free Only
 
 Free Only is on for a new provider. The Router then sends a request only if it has proof that the model is free, and it refuses tools that run on the provider's servers. Turn Free Only off to use paid models.

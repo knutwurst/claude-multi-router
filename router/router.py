@@ -11,7 +11,7 @@ import free_only
 import limits as rate_limits
 import ollama
 import openai_chat
-from api_providers import API_PROVIDERS
+from api_providers import API_PROVIDERS,chat_variant
 import provider_paths as paths
 GUARD=CacheGuard()
 AFFINITY=failover.Affinity()
@@ -1626,8 +1626,12 @@ def error_body(data,status,hidden=()):
     return dict(type='error',error=dict(type=kind,message=message[:500]))
 class ProviderRefusal(Exception):
     def __init__(self,status,body,headers=None):super().__init__(status);self.status=status;self.body=body;self.headers=headers or {}
-def provider_request(provider,model,body,effort,origin,key,free=True):
-    spec=API_PROVIDERS[provider];upstream=dict(body,model=model);_drop_billing_header(upstream)
+# Models whose service only offers Chat Completions, as (provider, address, model). The Router learns them while it runs.
+CHAT_ONLY=set()
+def names_missing_messages_api(data):
+    return re.search(r"(not|n't) (support|available)[^.]{0,40}(messages api|/messages)",data.decode(errors='replace'),re.I) is not None
+def provider_request(provider,model,body,effort,origin,key,free=True,spec=None):
+    spec=spec or API_PROVIDERS[provider];upstream=dict(body,model=model);_drop_billing_header(upstream)
     headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'}
     if spec.keychain:
         if spec.affinity_header:headers[spec.affinity_header]=chat_key(upstream)
@@ -1793,22 +1797,40 @@ class Handler(BaseHTTPRequestHandler):
         if guarded:
             body=dict(body)
             free_only.strip_paid_options(body)
-        try:body=free_only.filter_provider_tools(body,guarded,spec.adapter,spec.provider_tools)
-        except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
         free=guarded or free_use(provider,model,c)
         if free and not guarded and spec.free_proof=='price':free=model in refreshed_free_row(provider,c).get('models',[])
         limited=model if free else 'paid:'+model;scope=limit_scope(provider,c)
-        req=provider_request(provider,model,body,effort,origin,key,free)
+        def build(spec):
+            try:allowed=free_only.filter_provider_tools(body,guarded,spec.adapter,spec.provider_tools)
+            except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
+            return provider_request(provider,model,allowed,None if spec.adapter=='openai_chat' and effort=='off' else effort,origin,key,free,spec)
+        route=(provider,origin,model);switchable=spec.keychain and spec.adapter=='anthropic'
+        if switchable and route in CHAT_ONLY:spec=chat_variant(spec);switchable=False
+        req=build(spec)
         if spec.keychain:
             now=time.time();end=ledger().cooldown(scope,limited,now)
             if end:
                 wait=max(1,math.ceil(end-now))
                 raise ProviderRefusal(429,error_body(json.dumps({'error':{'message':f'{spec.label} refused {model} because of a limit. Try again in {wait_text(wait)}.'}}),429),{'Retry-After':str(wait)})
             ledger().start(scope,limited,now,free)
+        res=None
         try:res=api_open(provider,origin,req,timeout=240)
         except urllib.error.HTTPError as ex:
             if not spec.keychain:raise
-            status=ex.code if ex.code>=400 else 502;data=ex.read();headers={}
+            failed=ex;data=ex.read()
+        if res is None and switchable:
+            named=failed.code in (400,404,405,422,501) and names_missing_messages_api(data)
+            if named or failed.code in (404,405,501):
+                other=chat_variant(spec)
+                try:res=api_open(provider,origin,build(other),timeout=240)
+                except urllib.error.HTTPError as ex:
+                    if named or ex.code in (429,503):failed=ex;data=ex.read()
+                except (OSError,ValueError,ProviderRefusal):
+                    if named:raise
+                if res is not None:spec=other
+                if res is not None or named:CHAT_ONLY.add(route)
+        if res is None:
+            ex=failed;status=ex.code if ex.code>=400 else 502;headers={}
             if status in (429,503):
                 now=time.time();end=ledger().refused(scope,limited,status,dict(ex.headers or {}),data,spec.limits,now)
                 headers={'Retry-After':str(max(1,math.ceil(end-now)))}

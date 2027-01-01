@@ -62,9 +62,11 @@ class FailoverTests(ProviderRequestTests):
     def test_other_errors_do_not_switch(self):
         self.chain(('nvidia', 'n'))
         for status in (400, 401, 403, 404, 500, 502):
-            self.answers = [(status, {'error': {'message': 'x'}})]
+            self.answers = [(status, {'error': {'message': 'x'}})] * (2 if status == 404 else 1)
             self.assertEqual(self.send()[0], status)
-        self.assertEqual(len(self.requests), 6)
+        # A 404 also tries Chat Completions at the same service.
+        self.assertEqual(len(self.requests), 7)
+        self.assertNotIn('n', [x[2]['model'] for x in self.requests])
         with patch.object(r, 'api_open', side_effect=TimeoutError()) as opened:
             self.assertEqual(self.send()[0], 502)
         self.assertEqual(opened.call_count, 1)

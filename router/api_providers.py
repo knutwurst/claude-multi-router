@@ -1,5 +1,5 @@
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from limits import Limit
 
@@ -96,6 +96,11 @@ def _orcarouter_limits(data):
         if tier:
             result[model['free_alias']] = [{'kind': 'requests', 'window': 'minute', 'limit': tier['rpm']}, {'kind': 'requests', 'window': 'day', 'limit': tier['rpd']}]
     return result
+
+
+def chat_variant(spec):
+    """The same service through its Chat Completions API."""
+    return replace(spec, adapter='openai_chat', set_effort=_chat_effort, messages_path=spec.messages_path.removesuffix('/messages') + '/chat/completions')
 
 
 def _free(label, endpoint, base, default_model, symbol, color, **values):
