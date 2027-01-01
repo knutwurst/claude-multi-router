@@ -532,6 +532,9 @@ def free_use(provider,model,c):
     if free_only_on(provider,c) or model in (c.get(provider+'_free') or {}).get('models',[]):return True
     account=provider_account(provider,c)
     return API_PROVIDERS[provider].free_proof=='account' and bool(account) and account['id'] in (c.get('unfunded') or {}).get(provider,[])
+def model_details(provider,model,c):
+    spec=API_PROVIDERS[provider];free=free_use(provider,model,c);context=spec.contexts.get(model) or (c.get(provider+'_context') or {}).get(model,0)
+    return {**({'free':True} if free else {}),**({'request_cap':spec.request_tokens} if free and spec.request_tokens else {}),**({'context':context} if context else {})}
 def _free_status(provider,c):
     spec=API_PROVIDERS[provider];now=time.time()
     last=next((x.get('requested_model') for x in c.get('activity',[]) if isinstance(x,dict) and x.get('service')==spec.label),None) if isinstance(c.get('activity'),list) else None
@@ -1669,7 +1672,7 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self,status,data,mime='application/json',headers=None):
         self.send_response(status);self.send_header('Content-Type',mime)
         for name,value in (headers or {}).items():self.send_header(name,value)
-        if getattr(self,'_switched',None):self.send_header('X-Router-Provider',self._switched)
+        if getattr(self,'_switched',None):self.send_header('X-Router-Provider',self._switched[0]);self.send_header('X-Router-Model',self._switched[1])
         self._reply_started=True
         self.end_headers()
         if hasattr(data,'read1'):
@@ -1688,7 +1691,7 @@ class Handler(BaseHTTPRequestHandler):
         first=None
         for route in routes:
             if route!=origin and not fallback_allowed(origin,route):continue
-            self._switched=route[0] if route!=origin else None
+            self._switched=route if route!=origin else None
             try:self._forward(*route,body,effort if effort in model_reasoning_efforts(*route) else None,seen)
             except (ProviderRefusal,urllib.error.HTTPError,RequestTooLarge) as ex:
                 status=ex.status if isinstance(ex,ProviderRefusal) else ex.code if isinstance(ex,urllib.error.HTTPError) else 413
@@ -1726,7 +1729,9 @@ class Handler(BaseHTTPRequestHandler):
             if status in (429,503):
                 now=time.time();end=ledger().refused(provider,model,status,dict(ex.headers or {}),data,spec.limits,now)
                 headers={'Retry-After':str(max(1,math.ceil(end-now)))}
-            raise ProviderRefusal(status,error_body(data,status,(key,)),headers) from None
+            body=error_body(data,status,(key,))
+            if headers:body['error']['message']=f"{spec.label}: {body['error']['message'].rstrip('.')}. Try again in {wait_text(int(headers['Retry-After']))}."
+            raise ProviderRefusal(status,body,headers) from None
         with res:
             mime=res.headers.get('Content-Type','application/json');chat=spec.adapter=='openai_chat'
             if 'event-stream' in mime:
@@ -1768,6 +1773,7 @@ class Handler(BaseHTTPRequestHandler):
                     route=routes.get(x) if isinstance(routes,dict) else None
                     if isinstance(route,list) and len(route)==2 and route[0] in route_providers():
                         item['reasoning_efforts']=model_reasoning_efforts(route[0],route[1])
+                        if route[0] in API_PROVIDERS and API_PROVIDERS[route[0]].keychain:item.update(model_details(route[0],route[1],c))
                     data.append(item)
                 return self.reply(200,dict(data=data,has_more=False))
             except Exception:return self.reply(502,{})
@@ -1830,7 +1836,8 @@ class Handler(BaseHTTPRequestHandler):
             elif isinstance(ex,RequestTooLarge):
                 self.reply(413,dict(type='error',error=dict(type='request_too_large',message=str(ex))))
             elif isinstance(ex,ProviderRefusal):
-                self.reply(ex.status,ex.body,**({'headers':ex.headers} if ex.headers else {}))
+                text=' '.join(ex.body['error']['message'].encode('ascii','ignore').decode().split())
+                self.reply(ex.status,ex.body,headers={**ex.headers,'X-Router-Message':text[:400]})
             elif isinstance(ex,urllib.error.HTTPError):
                 self.reply(ex.code,ex.read())
             else:

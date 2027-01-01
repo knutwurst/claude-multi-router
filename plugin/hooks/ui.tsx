@@ -1,7 +1,7 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 import type { Mode, RouterModel, OpenMenu, ViewState } from '../types'
 import { modelForMode, type route } from './settings'
-import { serviceOf } from './catalog'
+import { serviceOf, modelNote } from './catalog'
 import { statusDot } from './graphics'
 import { fitBar } from './fit'
 import { pickerMenu } from './menu'
@@ -56,7 +56,7 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   const notice = state.notice || (preferences.enabled ? state.connectionIssue : undefined)
   const heldOff = preferences.enabled && warning?.model === model && (mode !== 'subagent' || warning.worker)
 
-  const entries = state.models.map(one => ({ value: one.name, label: one.displayName ?? one.name, ...serviceOf(one.displayName ?? one.name) }))
+  const entries = state.models.map(one => ({ value: one.name, label: one.displayName ?? one.name, note: modelNote(one), ...serviceOf(one.displayName ?? one.name) }))
   const current = entries.find(one => one.value === value)
   const service = current?.service ?? (value ? '' : entries[0]?.service ?? '')
   const services = [...new Set(entries.map(one => one.service))].map(name => ({ value: name, label: name }))
@@ -67,16 +67,16 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
     if (target && target.value !== value) await actions.setService(name, target.value)
   }
 
-  let models = isDesktop ? entries.filter(one => one.service === service).map(one => ({ value: one.value, label: one.short }))
-    : entries.map(({ value, label }) => ({ value, label }))
+  let models = isDesktop ? entries.filter(one => one.service === service).map(one => ({ value: one.value, label: one.short, note: one.note }))
+    : entries.map(({ value, label, note }) => ({ value, label, note }))
   const limit = selectLimit - (current ? 0 : 1)
   if (!isTerminal && models.length > limit) {
     const active = models.find(one => one.value === value)
     models = models.slice(0, limit)
     if (active && !models.includes(active)) models[limit - 1] = active
   }
-  if (!value) models.unshift({ value: '', label: 'Select a model' })
-  else if (!current) models.unshift({ value, label: state.models.length ? 'Unavailable model' : 'Loading models' })
+  if (!value) models.unshift({ value: '', label: 'Select a model', note: '' })
+  else if (!current) models.unshift({ value, label: state.models.length ? 'Unavailable model' : 'Loading models', note: '' })
 
   const efforts = [{ value: 'default', label: 'Default' },
     ...(selected?.efforts ?? []).map(effort => ({ value: effort, label: effortName(effort) }))]

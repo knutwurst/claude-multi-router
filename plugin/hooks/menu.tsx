@@ -6,7 +6,7 @@ export type Menu = {
   label?: string
   part?: 'button' | 'list'
   value: string
-  options: { value: string; label: string }[]
+  options: { value: string; label: string; note?: string }[]
   searchable?: boolean
   onSelect: (value: string) => Promise<void>
 }
@@ -46,7 +46,7 @@ export function pickerMenu($: EngineInterface, e: RenderInput<'AbovePrompt' | 'P
   // Desktop drops leading spaces, so its lists indent with fixed-width ones.
   const indent = menu.part === 'list' ? '\u2003\u2005' : '  '
   const button = (one: Menu['options'][number]) => (
-    <Button key={`${key}-option-${one.value}`} plain label={`${one.value === value ? '✓ ' : indent}${one.label}`} onPress={pick(one.value)} />
+    <Button key={`${key}-option-${one.value}`} plain label={`${one.value === value ? '✓ ' : indent}${one.label}${one.note ? ` (${one.note})` : ''}`} onPress={pick(one.value)} />
   )
   const list = () => (
     <Box key={`${key}-list`} flexDirection="column" flexShrink={0} paddingX={1}>

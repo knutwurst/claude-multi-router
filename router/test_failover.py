@@ -54,7 +54,7 @@ class FailoverTests(ProviderRequestTests):
             self.answers = [(status, {'error': {'message': 'x'}})]
             code, data = self.send(messages=[{'role': 'user', 'content': str(status)}])
             self.assertEqual((code, json.loads(data)['model']), (200, 'real'))
-            self.assertEqual(self.headers['X-Router-Provider'], 'nvidia')
+            self.assertEqual((self.headers['X-Router-Provider'], self.headers['X-Router-Model']), ('nvidia', 'n'))
         event = r.config()['activity'][0]
         self.assertEqual((event['service'], event['requested_model'], event['error']), ('NVIDIA NIM', 'n', False))
 
@@ -114,7 +114,7 @@ class FailoverTests(ProviderRequestTests):
         self.chain(('nvidia', 'n'), ('tokenrouter', 't'))
         self.answers = [LIMIT, (429, {'error': {'message': 'second'}}), (401, {'error': {'message': 'third'}})]
         status, data = self.send()
-        self.assertEqual((status, json.loads(data)['error']['message'], self.headers['Retry-After']), (429, 'first', '30'))
+        self.assertEqual((status, json.loads(data)['error']['message'], self.headers['Retry-After']), (429, 'Vaaya: first. Try again in 30 seconds.', '30'))
         self.assertEqual(len(self.requests), 3)
 
     def test_hidden_and_missing_services_are_skipped(self):

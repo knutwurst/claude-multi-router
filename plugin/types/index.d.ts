@@ -17,6 +17,8 @@ export type RouterModel = {
   isCloud: boolean
   vision?: boolean
   contextLength: number
+  requestCap?: number
+  free?: boolean
   maximumContext?: number
   parameterContext?: number
   efforts: Thinking[]

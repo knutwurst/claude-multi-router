@@ -16,10 +16,23 @@ export function serviceOf(label: string) {
   return split < 0 ? { service: 'Other', short: label } : { service: label.slice(0, split), short: label.slice(split + 3) }
 }
 
+function size(tokens: number): string {
+  return tokens >= 1e6 ? `${Math.floor(tokens / 1e5) / 10}M` : `${Math.floor(tokens / 1000)}K`
+}
+
+export function modelNote(model: RouterModel): string {
+  return [model.free ? 'free' : '', model.requestCap ? `up to ${size(model.requestCap)} per request` : '',
+    model.contextLength ? `${size(model.contextLength)} context` : ''].filter(Boolean).join(', ')
+}
+
+function count(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0
+}
+
 export function canonicalModel(name: string): string { return name }
 
 export function tagModels(text: string, _cloud: boolean): RouterModel[] {
-  type Row = { id?: unknown; display_name?: unknown; reasoning_efforts?: unknown }
+  type Row = { id?: unknown; display_name?: unknown; reasoning_efforts?: unknown; free?: unknown; request_cap?: unknown; context?: unknown }
   const parsed = JSON.parse(text) as { data?: unknown }
   if (!parsed || !Array.isArray(parsed.data)) {
     throw new Error('The local Router returned an invalid model list.')
@@ -31,7 +44,8 @@ export function tagModels(text: string, _cloud: boolean): RouterModel[] {
         (item.display_name !== undefined && typeof item.display_name !== 'string')) {
       throw new Error('The local Router returned an invalid model list.')
     }
-    return Object.assign({ name: item.id, isCloud: false, contextLength: 0, efforts: supportedEfforts(item.reasoning_efforts) },
+    return Object.assign({ name: item.id, isCloud: false, contextLength: count(item.context), efforts: supportedEfforts(item.reasoning_efforts) },
+      item.free === true ? { free: true } : {}, count(item.request_cap) ? { requestCap: count(item.request_cap) } : {},
       typeof item.display_name === 'string' ? { displayName: item.display_name } : {}) as RouterModel
   })
 }

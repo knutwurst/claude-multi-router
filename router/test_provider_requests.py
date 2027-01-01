@@ -134,6 +134,24 @@ class RequestTests(ProviderRequestTests):
             self.assertEqual(json.loads(data)['type'], 'error')
         self.assertNotIn(KEY, r.CONFIG.read_text())
 
+    def test_message_header_is_one_safe_line(self):
+        self.answers = [(400, {'error': {'message': 'bad\r\nX-Evil: 1 ä ' + KEY}})]
+        self.send()
+        self.assertEqual(self.headers['X-Router-Message'], 'bad X-Evil: 1 [hidden]')
+        self.assertNotIn('X-Evil', self.headers)
+
+    def test_catalog_lists_details_and_third_party_models(self):
+        name = self.route('munito', 'deepseek-ai/deepseek-v4.1-flash-1214')
+        r.update_config(lambda c: c.update(all_models=[name], all_labels={name: 'Munito AI · x'}, munito_free={'models': ['deepseek-ai/deepseek-v4.1-flash-1214']},
+                                           nvidia_models=['n'], visibility={'hidden_providers': ['codex', 'pool', 'pool-only', 'claude'], 'hidden_models': []}))
+        connection = http.client.HTTPConnection('127.0.0.1', self.gateway.server_address[1], timeout=10)
+        with contextlib.closing(connection):
+            connection.request('GET', '/all/v1/models', headers={'Authorization': 'Bearer token'})
+            row = json.loads(connection.getresponse().read())['data'][0]
+        self.assertEqual((row['free'], row['request_cap'], row['context'], row['reasoning_efforts']), (True, 256000, 1048576, ['off', 'low', 'high', 'max']))
+        models, routes = r._all_catalog()
+        self.assertEqual([(x['labelOverride'], routes[x['name']]) for x in models if 'NVIDIA' in x['labelOverride']], [('NVIDIA NIM · n', ['nvidia', 'n'])])
+
     def test_refused_requests_never_change_the_account(self):
         r.update_config(lambda c: c.update(provider_accounts={'vaaya': {'selected': 'a', 'items': [{'id': 'a', 'title': 'A', 'origin': 'x'}, {'id': 'b', 'title': 'B', 'origin': 'x'}]}}))
         self.answers = [(429, {'error': {'message': 'slow'}})]

@@ -81,7 +81,8 @@ const CACHE_IGNORED = 'Stopped to protect your limit: the service ignored the ca
 async function fail($: EngineInterface, run: Run, phase: string, reason: string, response?: HttpResponse) {
   const status = response?.status
   const firstFailure = !run.failure
-  const detail = status === 429 ? 'Rate limit reached. Try again later or choose another model.'
+  const detail = header(response?.headers, 'x-router-message') ||
+    (status === 429 ? 'Rate limit reached. Try again later or choose another model.'
     : status === 401 || status === 403 ? 'Router authorization failed. Check sign-in.'
     : status === 404 && phase === 'preparation' ? 'Router could not find this model. Check the model in Settings.'
     : status === 422 ? CACHE_IGNORED
@@ -89,7 +90,7 @@ async function fail($: EngineInterface, run: Run, phase: string, reason: string,
     : status !== undefined && status >= 500 ? 'Router is unavailable. Try again later.'
     : phase === 'history' && !run.worker && reason === PARTIAL_REQUEST ? `${reason} Retry this message. If it happens again, start a new conversation.`
     : phase === 'history' ? `${reason} ${run.workflow ? 'Rerun the workflow.' : run.worker ? 'Rerun this subagent.' : 'Start a new conversation.'}`
-    : reason
+    : reason)
   run.failure = phase === 'connection' || status === 422 ? detail
     : phase === 'history' ? `Router history failed: ${detail}`
     : `Router ${phase} failed${status ? ` (HTTP ${status})` : ''}: ${detail} Choose a model with /router model, then start a new turn.`
@@ -116,8 +117,19 @@ async function releaseRun($: EngineInterface, run: Run, agentId?: string) {
   }
 }
 
+const switched = new Map<string, string>()
+
+function announceSwitch($: EngineInterface, run: Run, response: HttpResponse): void {
+  const provider = header(response.headers, 'x-router-provider')
+  const target = provider && `${header(response.headers, 'x-router-model')} (${provider})`
+  if (!target || switched.get(run.sessionId) === target) return
+  switched.set(run.sessionId, target)
+  try { $.ui.log(`Router failover: this chat continues with ${target}.`, { to: 'transcript' }) } catch {}
+}
+
 export function forgetChat(sessionId: string): void {
   history.delete(historyKey(sessionId, MAIN))
+  switched.delete(sessionId)
   for (const [turnId, run] of turns) {
     if (run.sessionId !== sessionId) continue
     run.retired = true
@@ -638,6 +650,7 @@ async function sendToRouter($: EngineInterface, run: Run, connection: Connection
   }
   if (response.value?.ok) {
     run.requestId = header(response.value.headers, 'x-request-id') || undefined
+    announceSwitch($, run, response.value)
     if (loop && !run.retired && !run.failure && !next.signal.aborted) {
       run.request = 'accepted'
       await remember($, run, loop, whole)

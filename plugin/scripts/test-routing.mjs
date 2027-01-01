@@ -29,6 +29,14 @@ const models = [
   { id: 'deepseek-v4', display_name: 'DeepSeek V4' },
 ]
 const base = 'http://127.0.0.1:17843'
+{
+  const { tagModels, modelNote } = await import(pathToFileURL(join(dist, 'catalog.js')).href)
+  const [plain, free, odd] = tagModels(JSON.stringify({ data: [{ id: 'a' }, { id: 'b', free: true, request_cap: 256000, context: 1048576 }, { id: 'c', free: 'x', request_cap: -1, context: 'x' }] }), false)
+  assert.deepEqual([plain.contextLength, plain.requestCap, plain.free, modelNote(plain)], [0, undefined, undefined, ''])
+  assert.deepEqual([free.contextLength, free.requestCap, free.free], [1048576, 256000, true])
+  assert.equal(modelNote(free), 'free, up to 256K per request, 1M context')
+  assert.equal(modelNote(odd), '')
+}
 const engine = { env: { get: async name => name === 'HOME' ? '/fixture' : undefined }, fs: {read: async () => JSON.stringify({port:17843,gateway_token:'test-token'})}, http: { fetch: async (url, init = {}) => {
   const path = new URL(url).pathname
   const headers = init.headers ?? {}
@@ -166,6 +174,33 @@ export const update = async (_, one, change) => { states.set(one, change(await r
   const result = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'done' }] }
   const summary = { role: 'user', content: [{ type: 'text', text: 'Summarize' }] }
   const base = { model: 'claude-haiku-4-5', stream: true, system: 'Rules', tools: [{ name: 'Bash', input_schema: { type: 'object' } }] }
+
+  async function rejected(id, value) {
+    const logs = []
+    const $ = { ...engine, ui: { log: text => logs.push(text) },
+      store: { get: async key => key.startsWith('route:') ? { enabled: true, mode: 'full', model: 'codex:pool' } : undefined, set: async () => {} },
+      session: { id: async () => id, model: async () => base.model, messages: async () => [] } }
+    const signal = new AbortController().signal
+    const next = Object.assign(async () => ({ value }), { origin: { plugin: 'engine' }, signal })
+    const answers = []
+    for (let turn = 0; turn < 2; turn++) {
+      const step = executionStep($, { model: base.model, turnId: `turn-${id}-${turn}` }, Object.assign(async function* () {
+        answers.push(await executionFetch($, { url: 'https://api.anthropic.com/v1/messages', init: { headers: {}, body: JSON.stringify({ ...base, messages: [summary] }) } }, next))
+        return {}
+      }, { signal }))
+      while (!(await step.next()).done);
+    }
+    return { answers, logs }
+  }
+  const freeOnly = await rejected('free', { ok: false, status: 403, headers: { 'X-Router-Message': 'Free Only blocked this request: Vaaya does not list m as free.' } })
+  assert.match(freeOnly.answers[0].deny, /Free Only blocked this request: Vaaya does not list m as free\./)
+  assert.doesNotMatch(freeOnly.answers[0].deny, /authorization failed/)
+  const paused = await rejected('paused', { ok: false, status: 429, headers: { 'x-router-message': 'Vaaya: slow. Try again in 30 seconds.' } })
+  assert.match(paused.answers[0].deny, /HTTP 429\): Vaaya: slow\. Try again in 30 seconds\./)
+  assert.match((await rejected('plain', { ok: false, status: 403, headers: {} })).answers[0].deny, /authorization failed/)
+  const switched = await rejected('switched', { ok: true, status: 200, headers: { 'X-Router-Provider': 'kilo', 'X-Router-Model': 'kilo-auto/free' } })
+  assert.equal(switched.logs.filter(text => text === 'Router failover: this chat continues with kilo-auto/free (kilo).').length, 1, 'a switch is announced once')
+  console.log('Provider message tests passed')
 
   async function during(id, triggers, requestsToSend) {
     const logs = [], sent = []
