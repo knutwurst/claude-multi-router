@@ -672,8 +672,38 @@ def remove_provider_account(provider,account):
         if rows.get('selected')==account:rows['selected']=rows['items'][0]['id'] if rows['items'] else None
         trusted=(c.get('unfunded') or {}).get(provider)
         if trusted:c['unfunded'][provider]=[x for x in trusted if x!=account]
+        if not rows['items']:_forget_models(c,provider)
     update_config(change);credentials.delete(_key_name(provider,removed[0]));ledger().forget(provider+'/'+account)
     return {'removed':account}
+def remove_key(provider):
+    if provider not in API_PROVIDERS or API_PROVIDERS[provider].keychain:raise ValueError('Remove the accounts of this service instead.')
+    def change(c):
+        for key in ('_key','_endpoint_keys'):c.pop(provider+key,None)
+        _forget_models(c,provider)
+    update_config(change);ledger().forget(provider)
+    return {'removed':provider}
+def _drop_routes(c,provider):
+    if not isinstance(c.get('all_routes'),dict):return
+    gone={key for key,route in c['all_routes'].items() if isinstance(route,list) and route and route[0]==provider}
+    c['all_routes']={k:v for k,v in c['all_routes'].items() if k not in gone}
+    c['all_models']=[x for x in c.get('all_models',[]) if x not in gone]
+    c['all_labels']={k:v for k,v in c.get('all_labels',{}).items() if k not in gone}
+def _card_choice(c,card,shown=None):
+    # None returns the card to automatic: visible once the service is ready.
+    stored=c.get('cards') if isinstance(c.get('cards'),dict) else {}
+    choices=dict(stored.get('shown')) if isinstance(stored.get('shown'),dict) else {}
+    choices.pop(card,None)
+    if shown is not None:choices[card]=shown
+    c['cards']=dict(stored,shown=choices)
+def _forget_models(c,provider):
+    for key in ('_model','_models','_free','_context','_vision'):c.pop(provider+key,None)
+    _drop_routes(c,provider);_card_choice(c,provider)
+def set_provider_enabled(provider,on):
+    if provider not in API_PROVIDERS:raise ValueError('Unknown API service.')
+    hidden=visibility();rows=[x for x in hidden['hidden_providers'] if x!=provider]
+    set_visibility(dict(hidden,hidden_providers=rows if on else rows+[provider]))
+    update_config(lambda c:_card_choice(c,provider,None if on else False))
+    return {'enabled':bool(on)}
 def save_custom_provider(data):
     allowed={'id','label','base_url','adapter','models','free_only'}
     if not isinstance(data,dict) or data.keys()-allowed:raise ValueError('Invalid provider.')
@@ -714,18 +744,14 @@ def remove_custom_provider(name):
         hidden=visibility(c)
         c['visibility']={'hidden_providers':[x for x in hidden['hidden_providers'] if x!=name],'hidden_models':[x for x in hidden['hidden_models'] if not x.startswith(name+':')]}
         if isinstance(c.get('failover'),dict):c['failover']['chain']=[x for x in c['failover'].get('chain',[]) if x[0]!=name]
-        if isinstance(c.get('all_routes'),dict):
-            gone={key for key,route in c['all_routes'].items() if isinstance(route,list) and route and route[0]==name}
-            c['all_routes']={k:v for k,v in c['all_routes'].items() if k not in gone}
-            c['all_models']=[x for x in c.get('all_models',[]) if x not in gone]
-            c['all_labels']={k:v for k,v in c.get('all_labels',{}).items() if k not in gone}
+        _drop_routes(c,name)
     update_config(change)
     ledger().forget(name)
     for account in accounts:credentials.delete(_key_name(name,account))
     return {'removed':name}
 def list_providers():
-    c=config();rows=c.get('custom_providers') or {}
-    return [dict(id=name,label=spec.label,adapter=spec.adapter,base_url=spec.endpoint+spec.models_path.removesuffix('/models'),symbol=spec.symbol,note=spec.note,
+    c=config();rows=c.get('custom_providers') or {};hidden=visibility(c)['hidden_providers']
+    return [dict(id=name,enabled=name not in hidden,has_key=has_key(name),label=spec.label,adapter=spec.adapter,base_url=spec.endpoint+spec.models_path.removesuffix('/models'),symbol=spec.symbol,note=spec.note,
         custom=spec.custom,keychain=spec.keychain,account_switch=account_switch_on(name,c),free_only=free_only_on(name,c),free_proof=spec.free_proof,unfunded=(c.get('unfunded') or {}).get(name,[]),free_reason=free_service_reason(name,c) if free_only_on(name,c) else '',accounts={'selected':None,'items':[],**{k:[dict(id=x['id'],title=x['title']) for x in v] if k=='items' else v for k,v in ((c.get('provider_accounts') or {}).get(name) or {}).items()}},models=rows.get(name,{}).get('models',[]),available_models=c.get(name+'_models',[]) if has_key(name) else []) for name,spec in API_PROVIDERS.items()]
 def read(p):
     d=json.loads(safe(p).read_bytes())
@@ -2008,6 +2034,8 @@ if __name__=='__main__':
     elif sys.argv[1]=='failover':print(json.dumps(failover_settings(config())))
     elif sys.argv[1]=='set-failover':print(json.dumps(set_failover(json.load(sys.stdin))))
     elif sys.argv[1]=='provider-account-add' and len(sys.argv)==3:print(json.dumps(add_provider_account(sys.argv[2],json.load(sys.stdin))))
+    elif sys.argv[1]=='provider-enabled' and len(sys.argv)==4 and sys.argv[3] in ('on','off'):print(json.dumps(set_provider_enabled(sys.argv[2],sys.argv[3]=='on')))
+    elif sys.argv[1]=='provider-key-remove' and len(sys.argv)==3:print(json.dumps(remove_key(sys.argv[2])))
     elif sys.argv[1]=='provider-account-key' and len(sys.argv)==4:print(json.dumps(set_account_key(sys.argv[2],sys.argv[3],json.load(sys.stdin))))
     elif sys.argv[1] in ('provider-account-select','provider-account-remove') and len(sys.argv)==4:print(json.dumps((select_provider_account if sys.argv[1]=='provider-account-select' else remove_provider_account)(sys.argv[2],sys.argv[3])))
     elif sys.argv[1]=='active-service':print(active_service())

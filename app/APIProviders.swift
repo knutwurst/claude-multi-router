@@ -4,13 +4,14 @@ final class MenuAction: NSMenuItem {
     private let run: () -> Void
     init(_ title: String, checked: Bool = false, enabled: Bool = true, _ run: @escaping () -> Void) {
         self.run = run
-        super.init(title: title, action: #selector(perform(_:)), keyEquivalent: "")
+        super.init(title: title, action: #selector(runItem), keyEquivalent: "")
         target = self
         state = checked ? .on : .off
         isEnabled = enabled
     }
     required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
-    @objc private func perform(_ sender: Any?) { run() }
+    // Not named perform(_:), because #selector would then pick NSObject's performSelector:.
+    @objc private func runItem() { run() }
 }
 
 /// The "API Providers" page: accounts, Free Only, custom providers and failover.
@@ -22,6 +23,8 @@ final class APIProviders: NSObject {
     struct Provider: Decodable {
         let id: String
         let label: String
+        let enabled: Bool
+        let has_key: Bool
         let adapter: String
         let base_url: String
         let symbol: String
@@ -122,6 +125,7 @@ final class APIProviders: NSObject {
     var actions: [ProviderSettings.Action] {
         guard let provider = current else { return [] }
         var list: [ProviderSettings.Action] = [
+            enabledAction(provider),
             .init(title: "Free Only", detail: provider.free_only && !provider.free_reason.isEmpty ? provider.free_reason : "Blocks every request that the Router cannot prove to be free.",
                   checked: { [weak self] in self?.current?.free_only ?? true }) { [weak self] in self?.toggleFreeOnly(provider) }
         ]
@@ -149,6 +153,7 @@ final class APIProviders: NSObject {
                           button: account?.title ?? "Add key", menu: { [weak self] in self?.accountMenu(provider) ?? [] }) {})
         if let account {
             list.append(.init(title: "API key", detail: "Replaces the saved key of \(account.title).", button: "Change key") { [weak self] in self?.changeKey(provider, account) })
+            list.append(.init(title: "Remove account", detail: "Deletes \(account.title) and its key from this Mac.", button: "Remove") { [weak self] in self?.removeAccount(provider, account) })
         }
         if provider.custom {
             list.append(.init(title: "Custom provider", detail: provider.adapter == "openai_chat" ? "OpenAI-compatible API" : "Anthropic-compatible API", button: "Change", menu: { [weak self] in
@@ -158,6 +163,25 @@ final class APIProviders: NSObject {
         let order = failover.chain.enumerated().map { "\($0.offset + 1). \(name($0.element))" }.joined(separator: "\n")
         list.append(.init(title: "Fallback order", detail: order.isEmpty ? "No fallback chosen." : order, button: "Change", menu: { [weak self] in self?.failoverMenu() ?? [] }) {})
         return list
+    }
+
+    /// The on/off switch, also used on the DeepSeek and Kimi pages.
+    private func enabledAction(_ provider: Provider) -> ProviderSettings.Action {
+        .init(title: "Use \(provider.label)", detail: "Turn this off to hide the models and the card. The key and the settings stay saved.",
+              checked: { [weak self] in self?.all.first { $0.id == provider.id }?.enabled ?? true }) { [weak self] in
+            self?.run(["provider-enabled", provider.id, provider.enabled ? "off" : "on"], done: provider.enabled ? "\(provider.label) is off." : "\(provider.label) is on.")
+        }
+    }
+
+    /// Actions for a service with its own settings page.
+    func ownPageActions(_ id: String) -> [ProviderSettings.Action] {
+        guard let provider = all.first(where: { $0.id == id }) else { return [] }
+        guard provider.has_key else { return [enabledAction(provider)] }
+        return [enabledAction(provider), .init(title: "Remove key", detail: "Deletes all saved \(provider.label) keys from this Mac.", button: "Remove") { [weak self] in
+            Design.confirm("Remove the \(provider.label) keys?", detail: "This deletes the keys for all \(provider.label) addresses from this Mac. They stay valid at \(provider.label).", action: "Remove", destructive: true, in: self?.window?()) {
+                if $0 { self?.run(["provider-key-remove", provider.id], done: "Key removed.") }
+            }
+        }]
     }
 
     // MARK: Accounts
@@ -171,13 +195,15 @@ final class APIProviders: NSObject {
         if !items.isEmpty { items.append(.separator()) }
         items.append(MenuAction("Add account") { [weak self] in self?.addAccount(provider) })
         if let account = provider.accounts.items.first(where: { $0.id == provider.accounts.selected }) {
-            items.append(MenuAction("Remove \(account.title)") { [weak self] in
-                Design.confirm("Remove \(account.title)?", detail: "This deletes the key from the Keychain of this Mac. The key stays valid at \(provider.label).", action: "Remove", destructive: true, in: self?.window?()) {
-                    if $0 { self?.run(["provider-account-remove", provider.id, account.id], done: "Account removed.") }
-                }
-            })
+            items.append(MenuAction("Remove \(account.title)") { [weak self] in self?.removeAccount(provider, account) })
         }
         return items
+    }
+
+    private func removeAccount(_ provider: Provider, _ account: Account) {
+        Design.confirm("Remove the \(provider.label) account \(account.title)?", detail: "This deletes the key from the Keychain of this Mac. The key stays valid at \(provider.label).", action: "Remove", destructive: true, in: window?()) { [weak self] in
+            if $0 { self?.run(["provider-account-remove", provider.id, account.id], done: "Account removed.") }
+        }
     }
 
     private func addAccount(_ provider: Provider) {

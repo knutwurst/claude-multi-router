@@ -60,6 +60,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
     private var window: NSWindow?
     let apis = APIProviders()
     private var showsAPIs: Bool { pages[page].title == "API Providers" }
+    private var ownAPI: String? { ["DeepSeek": "deepseek", "Kimi": "kimi"][pages[page].title] }
     private let spinner = Design.spinner()
     private let body = NSStackView()
     private let message = Design.label("", size: 12, color: .secondaryLabelColor)
@@ -94,8 +95,9 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
         apis.window = { [weak self] in self?.window }
         apis.report = { [weak self] in self?.show($0, failed: $1) }
         apis.onChange = { [weak self] in
-            guard let self, self.showsAPIs, !self.busy else { return }
-            self.render()
+            guard let self, self.showsAPIs || self.ownAPI != nil, !self.busy else { return }
+            self.capture()
+            self.render(); self.updateState()
         }
         if window == nil { build() }
         apis.load()
@@ -241,7 +243,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
         return label
     }
 
-    private var actions: [Action] { showsAPIs ? apis.actions : page == 0 ? general : providers[pages[page].title, default: []] }
+    private var actions: [Action] { showsAPIs ? apis.actions : page == 0 ? general : providers[pages[page].title, default: []] + (ownAPI.map(apis.ownPageActions) ?? []) }
 
     private func renderAbout() {
         let links = NSStackView(views: [About.link("github.com/knutwurst/claude-multi-router", to: About.repository), About.link("License", to: About.license), About.link("Additional terms", to: About.notice), NSView()])

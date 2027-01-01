@@ -72,6 +72,18 @@ class AccountTests(StateTests):
         with self.assertRaises(ValueError):
             self.add('x', 'k', 'kimi')
 
+    def test_removing_the_last_account_removes_its_models(self):
+        first, second = self.add('One', 'k1'), self.add('Two', 'k2')
+        r.update_config(lambda c: c.update(munito_models=['m'], all_models=['a', 'b'], all_labels={'a': 'A', 'b': 'B'},
+            all_routes={'a': ['munito', 'm'], 'b': ['codex', 'x']}, cards={'order': [], 'shown': {'munito': True}}))
+        r.remove_provider_account('munito', first)
+        self.assertEqual(r.config()['all_models'], ['a', 'b'])
+        r.remove_provider_account('munito', second)
+        c = r.config()
+        self.assertEqual((c['all_models'], c['all_labels'], list(c['all_routes'])), (['b'], {'b': 'B'}, ['b']))
+        self.assertNotIn('munito_models', c)
+        self.assertFalse(next(x for x in r.cards(c) if x['id'] == 'munito')['visible'])
+
     def test_keys_are_not_in_the_state(self):
         self.add('One', KEY)
         self.assertNotIn(KEY, r.CONFIG.read_text())

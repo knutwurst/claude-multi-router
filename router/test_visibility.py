@@ -96,6 +96,32 @@ class VisibilityTests(unittest.TestCase):
         r.refresh_catalog()
         self.assertNotIn('claude', [provider for provider, _ in self.routes()])
 
+    def test_provider_switch_hides_models_and_card_but_keeps_the_key(self):
+        self.hide([], ['deepseek:other'])
+        r.set_cards({'order': [], 'shown': {'deepseek': True, 'kimi': True}})
+        r.set_provider_enabled('deepseek', False)
+        c = r.config()
+        self.assertNotIn('deepseek', [provider for provider, _ in self.routes()])
+        self.assertEqual(c['deepseek_key'], 'dummy')
+        self.assertEqual(c['visibility'], {'hidden_providers': ['deepseek'], 'hidden_models': ['deepseek:other']})
+        self.assertEqual(c['cards']['shown'], {'deepseek': False, 'kimi': True})
+        self.assertFalse(next(x for x in r.list_providers() if x['id'] == 'deepseek')['enabled'])
+        r.set_provider_enabled('deepseek', True)
+        self.assertIn('deepseek', [provider for provider, _ in self.routes()])
+        self.assertEqual(r.config()['cards']['shown'], {'kimi': True})
+        self.assertRaises(ValueError, r.set_provider_enabled, 'claude', False)
+
+    def test_removing_the_key_also_removes_models_and_routes(self):
+        self.hide()
+        r.update_config(lambda c: c.update(deepseek_endpoint_keys={'https://example.com': 'second'}))
+        r.remove_key('deepseek')
+        c = r.config()
+        self.assertEqual([x for x in c if x.startswith('deepseek') and c[x]], [])
+        self.assertFalse(r.has_key('deepseek'))
+        self.assertNotIn('deepseek', [provider for provider, _ in self.routes()])
+        self.assertEqual(len(c['all_models']), len(c['all_labels']))
+        self.assertRaises(ValueError, r.remove_key, 'openrouter')
+
 
 if __name__ == '__main__':
     unittest.main()

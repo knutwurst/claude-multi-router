@@ -938,6 +938,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
                         self.actionInProgress = false
                         guard success else { self.setStatus("Could not save", detail: "The configuration could not be updated.", failed: true); return }
                         self.refreshDashboard(nil)
+                        self.providerSettings.apis.load()
                     }
                 } catch { DispatchQueue.main.async { self.actionInProgress = false; self.setStatus("Could not save", detail: error.localizedDescription, failed: true) } }
             }
