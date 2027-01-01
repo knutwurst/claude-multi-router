@@ -187,4 +187,7 @@ class Ledger:
 
     def forget(self, provider):
         if self.path.exists():
-            self._change(lambda data: data.pop(provider, None))
+            def drop(data):
+                for name in [x for x in data if x == provider or x.startswith(provider + '/')]:
+                    del data[name]
+            self._change(drop)

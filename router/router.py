@@ -404,6 +404,9 @@ def api_origin(provider,c):
 def provider_account(provider,c):
     rows=(c.get('provider_accounts') or {}).get(provider) or {}
     return next((x for x in rows.get('items',[]) if x['id']==rows.get('selected')),None)
+def limit_scope(provider,c):
+    account=provider_account(provider,c)
+    return provider+'/'+account['id'] if account else provider
 def _key_name(provider,account):return ':'.join((provider,account['id'],account['origin']))
 def api_target(provider,c):
     spec=API_PROVIDERS[provider];origin=api_origin(provider,c)
@@ -474,7 +477,7 @@ def fallback_allowed(origin,route):
     c=config();provider,model=route
     if not has_key(provider) or not _is_visible(visibility(c),provider,model):return False
     if free_only_on(origin[0],c) and not free_only_on(provider,c):return False
-    return not (API_PROVIDERS[provider].keychain and ledger().cooldown(provider,limit_key(provider,model,c),time.time()))
+    return not (API_PROVIDERS[provider].keychain and ledger().cooldown(limit_scope(provider,c),limit_key(provider,model,c),time.time()))
 def free_only_on(provider,c):return API_PROVIDERS[provider].keychain and (c.get('free_only') or {}).get(provider) is not False
 def free_service_reason(provider,c):
     spec=API_PROVIDERS[provider];account=provider_account(provider,c)
@@ -523,13 +526,13 @@ def refresh_live_limits(provider):
     if not spec.live_limits:return
     path,parse=spec.live_limits
     try:
-        origin,key=api_target(provider,config())
+        c=config();origin,key=api_target(provider,c)
         if not key or origin!=spec.endpoint:return
         with api_open(provider,origin,urllib.request.Request(origin+path,headers={'Authorization':'Bearer '+key}),timeout=15) as res:found=parse(json.loads(res.read()))
         now=time.time();midnight=rate_limits._day(now,'UTC')[1]
         for model,rows in found.items():
             if any(type(x['limit']) not in (int,float) or x.get('used') is not None and type(x['used']) not in (int,float) for x in rows):continue
-            ledger().report(provider,model,[dict(x,resetAt=midnight) for x in rows],now)
+            ledger().report(limit_scope(provider,c),model,[dict(x,resetAt=midnight) for x in rows],now)
     except (OSError,ValueError,TypeError,KeyError,AttributeError):pass
 def free_use(provider,model,c):
     if not API_PROVIDERS[provider].keychain:return False
@@ -544,8 +547,8 @@ def _free_status(provider,c):
     spec=API_PROVIDERS[provider];now=time.time()
     last=next((x.get('requested_model') for x in c.get('activity',[]) if isinstance(x,dict) and x.get('service')==spec.label),None) if isinstance(c.get('activity'),list) else None
     model=last or c.get(provider+'_model') or spec.default_model
-    free=free_use(provider,model,c);key=limit_key(provider,model,c);rows=ledger().snapshot(provider,key,spec.limits,now)
-    return {'free_limits':rows if free else [x for x in rows if x['source']=='reported' and not any(y.shared and y.label==x['label'] for y in spec.limits)],'free_use':free,'cooldown_until':ledger().cooldown(provider,key,now),
+    free=free_use(provider,model,c);key=limit_key(provider,model,c);scope=limit_scope(provider,c);rows=ledger().snapshot(scope,key,spec.limits,now)
+    return {'free_limits':rows if free else [x for x in rows if x['source']=='reported' and not any(y.shared and y.label==x['label'] for y in spec.limits)],'free_use':free,'cooldown_until':ledger().cooldown(scope,key,now),
         'request_cap':spec.request_tokens if free else 0,'request_cap_kb':spec.request_bytes//1024 if free else 0,'context':spec.contexts.get(model) or (c.get(provider+'_context') or {}).get(model,0),
         'limit_model':model,'free_only':free_only_on(provider,c),'note':spec.note}
 def choose_model(provider,model):
@@ -633,7 +636,7 @@ def remove_provider_account(provider,account):
         if rows.get('selected')==account:rows['selected']=rows['items'][0]['id'] if rows['items'] else None
         trusted=(c.get('unfunded') or {}).get(provider)
         if trusted:c['unfunded'][provider]=[x for x in trusted if x!=account]
-    update_config(change);credentials.delete(_key_name(provider,removed[0]))
+    update_config(change);credentials.delete(_key_name(provider,removed[0]));ledger().forget(provider+'/'+account)
     return {'removed':account}
 def save_custom_provider(data):
     allowed={'id','label','base_url','adapter','models','free_only'}
@@ -1698,7 +1701,7 @@ class Handler(BaseHTTPRequestHandler):
     def _serve(self,provider,model,body,effort,seen):
         settings=failover_settings(config());origin=(provider,model)
         if not settings['enabled']:self._forward(provider,model,body,effort,seen);return origin
-        chat=chat_key(body);sticky=AFFINITY.get(chat,origin,time.time())
+        chat=(chat_key(body),limit_scope(provider,config()));sticky=AFFINITY.get(chat,origin,time.time())
         fallbacks=failover.candidates(settings['chain'],origin)
         if sticky in fallbacks and fallback_allowed(origin,sticky):routes=[sticky,origin,*(x for x in fallbacks if x!=sticky)]
         else:routes=[origin,*fallbacks]
@@ -1730,20 +1733,20 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
         free=guarded or free_use(provider,model,c)
         if free and not guarded and spec.free_proof=='price':free=model in refreshed_free_row(provider,c).get('models',[])
-        limited=model if free else 'paid:'+model
+        limited=model if free else 'paid:'+model;scope=limit_scope(provider,c)
         req=provider_request(provider,model,body,effort,origin,key,free)
         if spec.keychain:
-            now=time.time();end=ledger().cooldown(provider,limited,now)
+            now=time.time();end=ledger().cooldown(scope,limited,now)
             if end:
                 wait=max(1,math.ceil(end-now))
                 raise ProviderRefusal(429,error_body(json.dumps({'error':{'message':f'{spec.label} refused {model} because of a limit. Try again in {wait_text(wait)}.'}}),429),{'Retry-After':str(wait)})
-            ledger().start(provider,limited,now,free)
+            ledger().start(scope,limited,now,free)
         try:res=api_open(provider,origin,req,timeout=240)
         except urllib.error.HTTPError as ex:
             if not spec.keychain:raise
             status=ex.code if ex.code>=400 else 502;data=ex.read();headers={}
             if status in (429,503):
-                now=time.time();end=ledger().refused(provider,limited,status,dict(ex.headers or {}),data,spec.limits,now)
+                now=time.time();end=ledger().refused(scope,limited,status,dict(ex.headers or {}),data,spec.limits,now)
                 headers={'Retry-After':str(max(1,math.ceil(end-now)))}
             body=error_body(data,status,(key,))
             if headers:body['error']['message']=f"{spec.label}: {body['error']['message'].rstrip('.')}. Try again in {wait_text(int(headers['Retry-After']))}."
@@ -1756,14 +1759,14 @@ class Handler(BaseHTTPRequestHandler):
                 try:self.reply(200,tap,mime)
                 finally:
                     seen.append(tap.usage)
-                    if spec.keychain:ledger().finish(provider,limited,tap.usage,dict(res.headers),time.time(),free)
+                    if spec.keychain:ledger().finish(scope,limited,tap.usage,dict(res.headers),time.time(),free)
                 if tap.stream_error or not tap.message_stopped:raise ConnectionError(spec.label+' stream ended before message_stop')
             else:
                 data=res.read()
                 if spec.keychain:data=data.replace(key.encode(),b'[hidden]')
                 if chat:data=json.dumps(openai_chat.from_chat(json.loads(data),model)).encode()
                 seen.append(_body_usage(data))
-                if spec.keychain:ledger().finish(provider,limited,seen[-1],dict(res.headers),time.time(),free)
+                if spec.keychain:ledger().finish(scope,limited,seen[-1],dict(res.headers),time.time(),free)
                 self.reply(200,data,mime)
     def do_GET(self):
         started=time.monotonic();activity={}

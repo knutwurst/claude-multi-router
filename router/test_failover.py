@@ -68,6 +68,17 @@ class FailoverTests(ProviderRequestTests):
             self.assertEqual(self.send()[0], 502)
         self.assertEqual(opened.call_count, 1)
 
+    def test_another_account_returns_the_chat_to_its_model(self):
+        items = [{'id': x, 'title': x, 'origin': r.API_PROVIDERS['vaaya'].endpoint} for x in ('a', 'b')]
+        r.update_config(lambda c: c.update(provider_accounts={'vaaya': {'selected': 'a', 'items': items}}))
+        self.chain(('nvidia', 'n'))
+        self.answers = [LIMIT]
+        self.send()
+        self.assertEqual(self.headers['X-Router-Provider'], 'nvidia')
+        r.update_config(lambda c: c['provider_accounts']['vaaya'].update(selected='b'))
+        self.assertEqual(self.send()[0], 200)
+        self.assertNotIn('X-Router-Provider', self.headers)
+
     def test_no_switch_after_the_first_byte(self):
         self.chain(('nvidia', 'n'))
         self.answers = [(200, STREAM[:60], {'Content-Type': 'text/event-stream'})]

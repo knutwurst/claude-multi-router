@@ -134,7 +134,7 @@ final class APIProviders: NSObject {
             self.saveFailover(enabled: !self.failover.enabled, chain: self.failover.chain)
         })
         let account = provider.accounts.items.first { $0.id == provider.accounts.selected }
-        list.append(.init(title: "Account", detail: account.map { "In use: \($0.title). The Router never changes the account itself, and limits count for all keys together." } ?? "No API key saved. Keys are stored in the macOS Keychain.",
+        list.append(.init(title: "Account", detail: account.map { "In use: \($0.title). Limits count for each account. You choose which one the Router uses." } ?? "No API key saved. Keys are stored in the macOS Keychain.",
                           button: account?.title ?? "Add key", menu: { [weak self] in self?.accountMenu(provider) ?? [] }) {})
         if provider.custom {
             list.append(.init(title: "Custom provider", detail: provider.adapter == "openai_chat" ? "OpenAI-compatible API" : "Anthropic-compatible API", button: "Change", menu: { [weak self] in
@@ -171,7 +171,7 @@ final class APIProviders: NSObject {
         let key = NSSecureTextField()
         key.placeholderString = "API key"
         key.setAccessibilityLabel("\(provider.label) API key")
-        form("Add a \(provider.label) account", detail: "The key goes into the macOS Keychain. Use only accounts you are allowed to use. Several accounts to get around a limit break the terms of most services.",
+        form("Add a \(provider.label) account", detail: "The key goes into the macOS Keychain. You can add several subscriptions, each with its own limits. Check the terms of the service before you use more than one free account.",
              rows: [("Name", title), ("API key", key)], action: "Save key") { [weak self] in
             let value = ["title": title.stringValue, "key": key.stringValue]
             key.stringValue = ""

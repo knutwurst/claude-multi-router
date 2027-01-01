@@ -122,11 +122,35 @@ class GatewayTests(ProviderRequestTests):
         self.assertIn(int(self.headers['Retry-After']), (29, 30))
         self.assertIn('Vaaya', json.loads(data)['error']['message'])
 
-    def test_second_key_shares_the_limit(self):
+    def two_accounts(self):
+        items = [{'id': x, 'title': x, 'origin': r.API_PROVIDERS['vaaya'].endpoint} for x in ('a', 'b')]
+        r.update_config(lambda c: c.update(provider_accounts={'vaaya': {'selected': 'a', 'items': items}}))
+
+    def select(self, account):
+        r.update_config(lambda c: c['provider_accounts']['vaaya'].update(selected=account))
+
+    def test_each_account_has_its_own_limits(self):
+        self.two_accounts()
         self.answers = [(429, {}, {'Retry-After': '30'})]
-        self.send()
-        self.key = 'another'
-        self.assertEqual((self.send()[0], len(self.requests)), (429, 1))
+        self.assertEqual(self.send()[0], 429)
+        self.select('b')
+        self.assertEqual(self.send()[0], 200)
+        service = next(x for x in r.usage_data()['services'] if x['name'] == 'Vaaya')
+        self.assertIsNone(service['cooldown_until'])
+        self.assertEqual(next(x['used'] for x in service['free_limits'] if x['label'] == 'Requests per minute'), 1)
+        self.select('a')
+        self.assertEqual((self.send()[0], len(self.requests)), (429, 2))
+
+    def test_removed_account_and_provider_lose_their_limits(self):
+        self.two_accounts()
+        for account in ('a', 'b'):
+            self.select(account)
+            self.send()
+        with patch.object(r.credentials, 'delete'):
+            r.remove_provider_account('vaaya', 'a')
+        self.assertEqual(list(json.loads((r.STATE / 'limits.json').read_text())), ['vaaya/b'])
+        r.ledger().forget('vaaya')
+        self.assertEqual(json.loads((r.STATE / 'limits.json').read_text()), {})
 
     def test_local_count_never_blocks(self):
         for _ in range(60):

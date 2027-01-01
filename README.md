@@ -123,7 +123,7 @@ I tested both plugin cases with the Claude Code CLI and local test servers. I ha
 
 ## API Providers
 
-Open Settings > **API Providers**, pick a service and choose **Add key**. The Router stores these keys in the macOS Keychain. You can save several accounts for a service and select the one to use. The Router does not switch accounts on its own.
+Open Settings > **API Providers**, pick a service and choose **Add key**. The Router stores these keys in the macOS Keychain. You can save several accounts for a service, for example two subscriptions, and select the one to use. The Router does not switch accounts on its own.
 
 **Add provider** connects any other service with an OpenAI-compatible or Anthropic-compatible HTTPS API. Enter its address and choose whether you allow paid requests. The Router loads the model list from the service. Enter model IDs yourself if the service has no list.
 
@@ -154,7 +154,7 @@ I checked these limits on 2027-01-01. Services change them, so follow the links 
 
 The cards show what the service reports. If it reports nothing, they show the documented limit and the use counted on this Mac. Point at a card to see the source, the largest free request and the context window of the model. A model can have a context of a million tokens while the free plan accepts a fraction of it per request.
 
-After a service refuses a request because of a limit, the Router pauses that model until the reset time. Several keys do not add up to a higher limit in the Router.
+After a service refuses a request because of a limit, the Router pauses that model for the account in use until the reset time. Select another account to continue at once. Each account has its own counts. Two keys of the same account still share the limit at the service.
 
 ### Failover
 
