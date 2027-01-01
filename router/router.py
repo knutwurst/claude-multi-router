@@ -455,7 +455,7 @@ def api_models(provider='deepseek'):
         if c.get(provider+'_model') not in ids:c[provider+'_model']=spec.default_model if spec.default_model in ids else ids[0] if ids else ''
         c[provider+'_models']=ids
         if spec.keychain:
-            c[provider+'_free']={'checked':time.time(),'models':free}
+            c[provider+'_free']={'checked':time.time(),'models':free,'origin':origin}
             sizes={x['id']:x.get('context_length') or x.get('context_window') for x in rows if isinstance(x,dict) and x.get('id') in ids}
             c[provider+'_context']={k:v for k,v in sizes.items() if type(v) is int and v>0}
     update_config(save)
@@ -474,25 +474,29 @@ def fallback_allowed(origin,route):
     c=config();provider,model=route
     if not has_key(provider) or not _is_visible(visibility(c),provider,model):return False
     if free_only_on(origin[0],c) and not free_only_on(provider,c):return False
-    return not (API_PROVIDERS[provider].keychain and ledger().cooldown(provider,model,time.time()))
+    return not (API_PROVIDERS[provider].keychain and ledger().cooldown(provider,limit_key(provider,model,c),time.time()))
 def free_only_on(provider,c):return API_PROVIDERS[provider].keychain and (c.get('free_only') or {}).get(provider) is not False
 def free_service_reason(provider,c):
     spec=API_PROVIDERS[provider];account=provider_account(provider,c)
     trusted=bool(account) and account['id'] in (c.get('unfunded') or {}).get(provider,[])
     return free_only.service_reason(spec,trusted,api_origin(provider,c)==spec.endpoint)
-def free_block(provider,model):
-    c=config();spec=API_PROVIDERS[provider]
-    if not free_only_on(provider,c):return ''
+def free_row(provider,c):
+    row=c.get(provider+'_free') or {};origin=api_origin(provider,c)
+    return row if origin==API_PROVIDERS[provider].endpoint and row.get('origin',origin)==origin else {}
+def free_row_fresh(row):return type(row.get('checked')) in (int,float) and 0<=time.time()-row['checked']<=free_only.PRICE_AGE
+def refreshed_free_row(provider,c):
+    row=free_row(provider,c)
+    if free_row_fresh(row):return row
+    try:api_models(provider)
+    except ValueError:pass
+    latest=config()
+    return free_row(provider,latest) if api_origin(provider,latest)==api_origin(provider,c) else {}
+def free_block(provider,model,c):
+    spec=API_PROVIDERS[provider]
     reason=free_service_reason(provider,c)
     if reason or spec.free_proof!='price':return reason
-    row=c.get(provider+'_free') or {}
-    reason=free_only.model_reason(spec,model,row.get('models',[]),row.get('checked'),time.time())
-    if not row.get('checked') or not 0<=time.time()-row['checked']<=free_only.PRICE_AGE:
-        try:api_models(provider)
-        except ValueError:pass
-        row=config().get(provider+'_free') or {}
-        reason=free_only.model_reason(spec,model,row.get('models',[]),row.get('checked'),time.time())
-    return reason
+    row=refreshed_free_row(provider,c)
+    return free_only.model_reason(spec,model,row.get('models',[]),row.get('checked'),time.time())
 def _reload_models(provider):
     update_config(lambda c:c.pop(provider+'_models',None))
     if has_key(provider):
@@ -529,9 +533,10 @@ def refresh_live_limits(provider):
     except (OSError,ValueError,TypeError,KeyError,AttributeError):pass
 def free_use(provider,model,c):
     if not API_PROVIDERS[provider].keychain:return False
-    if free_only_on(provider,c) or model in (c.get(provider+'_free') or {}).get('models',[]):return True
+    if free_only_on(provider,c) or model in free_row(provider,c).get('models',[]):return True
     account=provider_account(provider,c)
     return API_PROVIDERS[provider].free_proof=='account' and bool(account) and account['id'] in (c.get('unfunded') or {}).get(provider,[])
+def limit_key(provider,model,c):return model if free_use(provider,model,c) else 'paid:'+model
 def model_details(provider,model,c):
     spec=API_PROVIDERS[provider];free=free_use(provider,model,c);context=spec.contexts.get(model) or (c.get(provider+'_context') or {}).get(model,0)
     return {**({'free':True} if free else {}),**({'request_cap':spec.request_tokens} if free and spec.request_tokens else {}),**({'context':context} if context else {})}
@@ -539,8 +544,8 @@ def _free_status(provider,c):
     spec=API_PROVIDERS[provider];now=time.time()
     last=next((x.get('requested_model') for x in c.get('activity',[]) if isinstance(x,dict) and x.get('service')==spec.label),None) if isinstance(c.get('activity'),list) else None
     model=last or c.get(provider+'_model') or spec.default_model
-    free=free_use(provider,model,c);rows=ledger().snapshot(provider,model,spec.limits,now)
-    return {'free_limits':rows if free else [x for x in rows if x['source']=='reported' and not any(y.shared and y.label==x['label'] for y in spec.limits)],'free_use':free,'cooldown_until':ledger().cooldown(provider,model,now),
+    free=free_use(provider,model,c);key=limit_key(provider,model,c);rows=ledger().snapshot(provider,key,spec.limits,now)
+    return {'free_limits':rows if free else [x for x in rows if x['source']=='reported' and not any(y.shared and y.label==x['label'] for y in spec.limits)],'free_use':free,'cooldown_until':ledger().cooldown(provider,key,now),
         'request_cap':spec.request_tokens if free else 0,'request_cap_kb':spec.request_bytes//1024 if free else 0,'context':spec.contexts.get(model) or (c.get(provider+'_context') or {}).get(model,0),
         'limit_model':model,'free_only':free_only_on(provider,c),'note':spec.note}
 def choose_model(provider,model):
@@ -1629,6 +1634,15 @@ def _body_usage(data):
             if read is not None:cached=read
     if input_tokens is not None and output_tokens is not None:return {'input':input_tokens,'output':output_tokens,'measured':True,**({} if cached is None else {'cached':cached})}
     return None
+class HiddenKey:
+    def __init__(self,source,key):self.source=source;self.key=key.encode();self.held=b''
+    def read1(self,n):
+        while True:
+            data=self.source.read1(n);buffer=(self.held+data).replace(self.key,b'[hidden]');self.held=b''
+            if not data:return buffer
+            keep=next((x for x in range(min(len(self.key)-1,len(buffer)),0,-1) if buffer.endswith(self.key[:x])),0)
+            if keep:buffer,self.held=buffer[:-keep],buffer[-keep:]
+            if buffer:return buffer
 class _UsageTap:
     def __init__(self,source):self.source=source;self.pending=b'';self.usage=None;self.input_tokens=None;self.output_tokens=None;self.actual_model=None;self.cached=None;self.message_stopped=False;self.stream_error=False
     def _line(self,line):
@@ -1688,11 +1702,11 @@ class Handler(BaseHTTPRequestHandler):
         fallbacks=failover.candidates(settings['chain'],origin)
         if sticky in fallbacks and fallback_allowed(origin,sticky):routes=[sticky,origin,*(x for x in fallbacks if x!=sticky)]
         else:routes=[origin,*fallbacks]
-        first=None
+        first=None;strict=free_only_on(provider,config())
         for route in routes:
             if route!=origin and not fallback_allowed(origin,route):continue
             self._switched=route if route!=origin else None
-            try:self._forward(*route,body,effort if effort in model_reasoning_efforts(*route) else None,seen)
+            try:self._forward(*route,body,effort if effort in model_reasoning_efforts(*route) else None,seen,strict)
             except (ProviderRefusal,urllib.error.HTTPError,RequestTooLarge) as ex:
                 status=ex.status if isinstance(ex,ProviderRefusal) else ex.code if isinstance(ex,urllib.error.HTTPError) else 413
                 if getattr(self,'_reply_started',False) or route==origin and status not in failover.STATUSES:raise
@@ -1705,29 +1719,31 @@ class Handler(BaseHTTPRequestHandler):
             return route
         self._switched=None
         raise first
-    def _forward(self,provider,model,body,effort,seen):
-        origin,key=api_target(provider,config())
+    def _forward(self,provider,model,body,effort,seen,strict=False):
+        c=config();origin,key=api_target(provider,c)
         if not key:raise missing_key(provider)
-        spec=API_PROVIDERS[provider];reason=free_block(provider,model)
+        spec=API_PROVIDERS[provider];guarded=spec.keychain and (strict or free_only_on(provider,c));reason=free_block(provider,model,c) if guarded else ''
         if reason:raise ProviderRefusal(403,dict(type='error',error=dict(type='permission_error',message='Free Only blocked this request: '+reason)))
-        if free_only_on(provider,config()):
+        if guarded:
             body=dict(body)
             try:free_only.strip_paid_options(body)
             except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
-        free=free_use(provider,model,config())
+        free=guarded or free_use(provider,model,c)
+        if free and not guarded and spec.free_proof=='price':free=model in refreshed_free_row(provider,c).get('models',[])
+        limited=model if free else 'paid:'+model
         req=provider_request(provider,model,body,effort,origin,key,free)
         if spec.keychain:
-            now=time.time();end=ledger().cooldown(provider,model,now)
+            now=time.time();end=ledger().cooldown(provider,limited,now)
             if end:
                 wait=max(1,math.ceil(end-now))
                 raise ProviderRefusal(429,error_body(json.dumps({'error':{'message':f'{spec.label} refused {model} because of a limit. Try again in {wait_text(wait)}.'}}),429),{'Retry-After':str(wait)})
-            ledger().start(provider,model,now,free)
+            ledger().start(provider,limited,now,free)
         try:res=api_open(provider,origin,req,timeout=240)
         except urllib.error.HTTPError as ex:
             if not spec.keychain:raise
             status=ex.code if ex.code>=400 else 502;data=ex.read();headers={}
             if status in (429,503):
-                now=time.time();end=ledger().refused(provider,model,status,dict(ex.headers or {}),data,spec.limits,now)
+                now=time.time();end=ledger().refused(provider,limited,status,dict(ex.headers or {}),data,spec.limits,now)
                 headers={'Retry-After':str(max(1,math.ceil(end-now)))}
             body=error_body(data,status,(key,))
             if headers:body['error']['message']=f"{spec.label}: {body['error']['message'].rstrip('.')}. Try again in {wait_text(int(headers['Retry-After']))}."
@@ -1735,19 +1751,19 @@ class Handler(BaseHTTPRequestHandler):
         with res:
             mime=res.headers.get('Content-Type','application/json');chat=spec.adapter=='openai_chat'
             if 'event-stream' in mime:
-                tap=_UsageTap(openai_chat.ChatStream(res,model) if chat else res)
+                source=HiddenKey(res,key) if spec.keychain else res
+                tap=_UsageTap(openai_chat.ChatStream(source,model) if chat else source)
                 try:self.reply(200,tap,mime)
                 finally:
                     seen.append(tap.usage)
-                    if spec.keychain:ledger().finish(provider,model,tap.usage,dict(res.headers),time.time(),free)
+                    if spec.keychain:ledger().finish(provider,limited,tap.usage,dict(res.headers),time.time(),free)
                 if tap.stream_error or not tap.message_stopped:raise ConnectionError(spec.label+' stream ended before message_stop')
             else:
                 data=res.read()
-                if chat:
-                    try:data=json.dumps(openai_chat.from_chat(json.loads(data),model)).encode()
-                    except ValueError as ex:raise ValueError(str(ex).replace(key,'[hidden]')) from None
+                if spec.keychain:data=data.replace(key.encode(),b'[hidden]')
+                if chat:data=json.dumps(openai_chat.from_chat(json.loads(data),model)).encode()
                 seen.append(_body_usage(data))
-                if spec.keychain:ledger().finish(provider,model,seen[-1],dict(res.headers),time.time(),free)
+                if spec.keychain:ledger().finish(provider,limited,seen[-1],dict(res.headers),time.time(),free)
                 self.reply(200,data,mime)
     def do_GET(self):
         started=time.monotonic();activity={}
@@ -1772,6 +1788,7 @@ class Handler(BaseHTTPRequestHandler):
                     item=dict(id=x,type='model',display_name=labels.get(x,x))
                     route=routes.get(x) if isinstance(routes,dict) else None
                     if isinstance(route,list) and len(route)==2 and route[0] in route_providers():
+                        if route[0] in API_PROVIDERS and free_only_on(route[0],c) and route[1] not in c.get(route[0]+'_models',[]):continue
                         item['reasoning_efforts']=model_reasoning_efforts(route[0],route[1])
                         if route[0] in API_PROVIDERS and API_PROVIDERS[route[0]].keychain:item.update(model_details(route[0],route[1],c))
                     data.append(item)

@@ -118,6 +118,9 @@ def _usage(value):
     return out
 
 
+CUT_CALL = 'The answer reached the output limit inside a tool call.'
+
+
 def _arguments(text):
     try:
         value = json.loads(text or '{}')
@@ -153,6 +156,8 @@ def from_chat(data, model):
     except (KeyError, IndexError, TypeError, AttributeError):
         raise ValueError('The service returned an invalid reply.') from None
     used_tool = any(x['type'] == 'tool_use' for x in content)
+    if used_tool and choice.get('finish_reason') == 'length':
+        raise ValueError(CUT_CALL)
     return {'id': 'msg_' + uuid.uuid4().hex, 'type': 'message', 'role': 'assistant', 'model': data.get('model') or model, 'content': content,
             'stop_reason': 'tool_use' if used_tool else STOP_REASONS.get(choice.get('finish_reason'), 'end_turn'), 'stop_sequence': None, 'usage': _usage(data.get('usage'))}
 
@@ -258,14 +263,15 @@ class ChatStream:
         if self.finish is None:
             return self._fail('The service ended the stream early.')
         self._close()
-        for index in sorted(self.calls):
-            call = self.calls[index]
-            try:
-                arguments = _arguments(call['arguments'])
-            except ValueError as error:
-                return self._fail(str(error))
-            if not call['name']:
-                return self._fail('The service returned a tool call without a name.')
+        if self.calls and self.finish == 'length':
+            return self._fail(CUT_CALL)
+        if any(not x['name'] for x in self.calls.values()):
+            return self._fail('The service returned a tool call without a name.')
+        try:
+            ready = [(x, self.calls[x], _arguments(self.calls[x]['arguments'])) for x in sorted(self.calls)]
+        except ValueError as error:
+            return self._fail(str(error))
+        for index, call, arguments in ready:
             self._block(('tool', index), {'type': 'tool_use', 'id': _call_id(call['id']), 'name': call['name'], 'input': {}})
             self._delta(type='input_json_delta', partial_json=json.dumps(arguments, ensure_ascii=False))
             self._close()

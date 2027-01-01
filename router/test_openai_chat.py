@@ -158,6 +158,25 @@ class StreamTests(unittest.TestCase):
         found = blocks(run(io.BytesIO(sse(delta(tool_calls=[call(0, 'Now', '', 't')]), delta('tool_calls')))))
         self.assertEqual(json.loads(found[0]['parts'] or '{}'), {})
 
+    def test_output_limit_inside_a_tool_call_is_an_error(self):
+        call = {'index': 0, 'id': 't', 'function': {'name': 'Read', 'arguments': ''}}
+        source = io.BytesIO(b''.join(f'data: {json.dumps(x)}\n\n'.encode() for x in (
+            {'choices': [{'delta': {'tool_calls': [call]}}]}, {'choices': [{'delta': {}, 'finish_reason': 'length'}]})))
+        stream = chat.ChatStream(source, 'm')
+        out = b''.join(iter(lambda: stream.read1(9999), b''))
+        self.assertIn(b'event: error', out)
+        self.assertNotIn(b'tool_use', out)
+        with self.assertRaises(ValueError):
+            chat.from_chat({'choices': [{'message': {'tool_calls': [call]}, 'finish_reason': 'length'}]}, 'm')
+
+    def test_no_tool_call_is_sent_if_a_later_one_is_broken(self):
+        calls = [{'index': i, 'id': str(i), 'function': {'name': 'Read', 'arguments': x}} for i, x in enumerate(('{}', '{"a'))]
+        source = io.BytesIO(f"data: {json.dumps({'choices': [{'delta': {'tool_calls': calls}, 'finish_reason': 'tool_calls'}]})}\n\n".encode())
+        stream = chat.ChatStream(source, 'm')
+        out = b''.join(iter(lambda: stream.read1(9999), b''))
+        self.assertIn(b'event: error', out)
+        self.assertNotIn(b'tool_use', out)
+
     def test_cut_stream_is_an_error(self):
         for source in (sse(delta(tool_calls=[call(0, 'Read', '{"a"', 't1')]), done=False), sse(delta(content='a'), done=False), b'',
                        sse(delta(tool_calls=[call(0, 'Read', '{"a"', 't1')]), delta('tool_calls'))):

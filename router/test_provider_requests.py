@@ -3,6 +3,7 @@ import http.client
 import json
 import socketserver
 import threading
+import time
 import unittest
 import urllib.error
 from http.server import BaseHTTPRequestHandler
@@ -85,7 +86,7 @@ class ProviderRequestTests(StateTests):
         self.allow()
 
     def allow(self):
-        r.update_config(lambda c: c.update(free_only={name: False for name in API_PROVIDERS}, vaaya_free={'checked': 0, 'models': ['m']}))
+        r.update_config(lambda c: c.update(free_only={name: False for name in API_PROVIDERS}, vaaya_free={'checked': time.time(), 'models': ['m']}))
 
     def start(self, handler):
         server = Server(('127.0.0.1', 0), handler)
@@ -133,6 +134,62 @@ class RequestTests(ProviderRequestTests):
             self.assertEqual(json.loads(data)['error']['message'], 'bad key [hidden]')
             self.assertEqual(json.loads(data)['type'], 'error')
         self.assertNotIn(KEY, r.CONFIG.read_text())
+
+    def test_account_change_during_key_load_keeps_the_checked_account(self):
+        accounts = {'selected': 'paid', 'items': [{'id': x, 'title': x, 'origin': API_PROVIDERS['munito'].endpoint} for x in ('paid', 'free')]}
+        r.update_config(lambda c: c.update(free_only={}, provider_accounts={'munito': accounts}, unfunded={'munito': ['free']}))
+
+        def load(provider, c):
+            r.update_config(lambda c: c['provider_accounts']['munito'].update(selected='free'))
+            return API_PROVIDERS['munito'].endpoint, KEY
+        with patch.object(r, 'api_target', side_effect=load):
+            status, _ = self.send('munito')
+        self.assertEqual((status, self.requests), (403, []))
+
+    def test_free_proof_belongs_to_one_address(self):
+        r.update_config(lambda c: c.update(free_only={}, vaaya_free={'checked': time.time(), 'models': ['m'], 'origin': 'https://other.example.com'}))
+        status, _ = self.send()
+        self.assertEqual((status, self.requests), (403, []))
+
+    def test_key_is_hidden_in_successful_replies(self):
+        for provider in ('vaaya', 'nvidia'):
+            for stream in (True, False):
+                error = sse({'type': 'error', 'error': {'message': 'bad ' + KEY}}) if stream else dict(ANSWER, content=[{'type': 'text', 'text': KEY}]) if provider == 'vaaya' else {'error': {'message': KEY}}
+                self.answers = [(200, error, {'Content-Type': 'text/event-stream' if stream else 'application/json'})]
+                with self.subTest(provider=provider, stream=stream):
+                    self.assertNotIn(KEY.encode(), self.send(provider, stream=stream)[1])
+
+    def test_hidden_key_can_be_split_between_reads(self):
+        parts = [b'data: a sk-se', b'cret-123 b sk-s', b'o\n', b'']
+        source = r.HiddenKey(type('Source', (), {'read1': lambda self, n: parts.pop(0)})(), KEY)
+        out = b''
+        while chunk := source.read1(10):
+            out += chunk
+        self.assertEqual(out, b'data: a [hidden] b sk-so\n')
+
+    def test_stale_free_list_is_checked_before_caps_apply(self):
+        r.update_config(lambda c: c['vaaya_free'].update(checked=0))
+        self.catalog['/api/llm/v1/models'] = {'data': [{'id': 'm', 'pricing': {'prompt': '1', 'completion': '1'}}]}
+        self.send('vaaya', 'm', max_tokens=32000)
+        self.assertEqual(self.requests[-1][2]['max_tokens'], 32000)
+
+    def test_paid_and_free_use_of_a_model_are_counted_apart(self):
+        account = {'selected': 'a', 'items': [{'id': 'a', 'title': 'A', 'origin': API_PROVIDERS['munito'].endpoint}]}
+        r.update_config(lambda c: c.update(provider_accounts={'munito': account}))
+        self.answers = [(429, {'error': {'message': 'slow'}}, {'Retry-After': '60'})]
+        self.assertEqual(self.send('munito')[0], 429)
+        r.update_config(lambda c: c.update(unfunded={'munito': ['a']}))
+        self.assertEqual(self.send('munito')[0], 200)
+        service = next(x for x in r.usage_data()['services'] if x['name'] == 'Munito AI')
+        self.assertEqual(next(x['used'] for x in service['free_limits'] if x['label'] == 'Requests per minute'), 1)
+
+    def test_catalog_hides_paid_models_when_free_only_is_on(self):
+        names = [self.route('vaaya', x) for x in ('m', 'paid')]
+        r.update_config(lambda c: c.update(all_models=names, free_only={}, vaaya_models=['m']))
+        connection = http.client.HTTPConnection('127.0.0.1', self.gateway.server_address[1], timeout=10)
+        with contextlib.closing(connection):
+            connection.request('GET', '/all/v1/models', headers={'Authorization': 'Bearer token'})
+            self.assertEqual([x['id'] for x in json.loads(connection.getresponse().read())['data']], names[:1])
 
     def test_message_header_is_one_safe_line(self):
         self.answers = [(400, {'error': {'message': 'bad\r\nX-Evil: 1 ä ' + KEY}})]

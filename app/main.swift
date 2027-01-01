@@ -31,8 +31,13 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private var currentMode = -1
     private var installingPlugin = false
     private var profileRead = 0
+    private var refreshPending = false
     private var actionInProgress = false {
         didSet {
+            if !actionInProgress && refreshPending {
+                refreshPending = false
+                DispatchQueue.main.async { [weak self] in self?.refreshDashboard(nil) }
+            }
             modeControl.isEnabled = !actionInProgress && currentMode >= 0
             for button in [refreshButton, modelsButton, resetButton] { button.isEnabled = !actionInProgress }
             if actionInProgress { activitySpinner.startAnimation(nil) } else { activitySpinner.stopAnimation(nil) }
@@ -496,7 +501,10 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func refreshDashboard(_ sender: Any?) {
-        guard !actionInProgress else { setStatus("Working", detail: "Please wait a moment."); return }
+        guard !actionInProgress else {
+            if sender == nil { refreshPending = true } else { setStatus("Working", detail: "Please wait a moment.") }
+            return
+        }
         actionInProgress = true
         refreshButton.isEnabled = false
         runReadOnlyCommand("stats-refresh") { [weak self] result in
@@ -507,6 +515,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
                 let catalogError: String? = { if case .failure(let error) = catalogResult { return self.conciseError(error.localizedDescription, fallback: "Could not refresh the catalog.") }; return nil }()
                 self.actionInProgress = false
                 self.refreshButton.isEnabled = true
+                self.providerSettings.apis.load()
                 let errors = [statsError, catalogError].compactMap { $0 }
                 if errors.isEmpty {
                     self.refreshActiveService()
