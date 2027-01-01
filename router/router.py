@@ -27,6 +27,7 @@ GATEWAY_DIR=local_path('gateway_dir',str(DESKTOP_DIR)+'-3p')
 POOL_ROOT=Path(os.environ.get('CODEXPOOL_ROOT',str(Path.home()/'Library/Application Support/CodexPool'))).expanduser().resolve()
 POOL_CONFIG=POOL_ROOT/'pool.json'
 PORT=17843
+MODEL_ID=r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}'
 ROUTER_PROFILE_ID=str(uuid.uuid5(uuid.NAMESPACE_DNS,'claude-multi-router.local'))
 cfg='claude_desktop_config.json'
 def profile_files():
@@ -70,6 +71,7 @@ def _config_transaction(change=None):
             c={'gateway_token':legacy.read_text().strip() if legacy.exists() else '', 'profile':profile}
         else:
             c=read(CONFIG)
+        API_PROVIDERS.sync(c)
         dirty=first or change is not None
         for key,default in [('deepseek_key',''),('profile','pro')]:
             if key not in c:
@@ -84,6 +86,7 @@ def _config_transaction(change=None):
             dirty=True
         if change is not None:change(c)
         if dirty:dump(CONFIG,c)
+        API_PROVIDERS.sync(c)
         if first:
             legacy.unlink(missing_ok=True)
             profile_path.unlink(missing_ok=True)
@@ -136,7 +139,7 @@ def describe_provider_paths():
         'codex_binary':executable(codex_binary),'codex_home':str(_codex_home()),
         'claude_binary':executable(claude_binary),'claude_config_dir':_claude_env().get('CLAUDE_CONFIG_DIR') or str(Path.home()/'.claude'),
         'pool_binary':executable(pool_binary),'pool_root':str(pool_root()),
-        **{provider+'_endpoint':api_target(provider,config())[0] for provider in API_PROVIDERS},
+        **{provider+'_endpoint':api_origin(provider,config()) for provider,spec in API_PROVIDERS.items() if not spec.custom},
         'ollama_binary':executable(ollama.binary_path),'ollama_endpoint':ollama.base_url(),
         'ollama_models':ollama.server_env().get('OLLAMA_MODELS') or str(Path.home()/'.ollama/models'),
     }
@@ -188,14 +191,14 @@ def config():
     return _config_transaction()
 def update_config(change):
     _config_transaction(change)
-API_LABELS=tuple(spec.label for spec in API_PROVIDERS.values())
-SERVICE_NAMES=('Claude Pro','Codex','Codex with Pool','Pool only',*API_LABELS,'Codex Pool','Claude Code','Ollama')
+def api_labels():return tuple(spec.label for spec in API_PROVIDERS.values())
+def service_names():return ('Claude Pro','Codex','Codex with Pool','Pool only',*api_labels(),'Codex Pool','Claude Code','Ollama')
 def _empty_usage():
     return {'requests':0,'errors':0,'input':None,'output':None,'measured':0,'quota':None,'limits':[],'cached':0,'cache_input':0,'cache_misses':0}
 def _usage_services(c):
     stats=c.get('usage')
     if not isinstance(stats,dict):stats={}
-    names=SERVICE_NAMES
+    names=service_names()
     rows=[]
     for name in names:
         old=stats.get(name,{})
@@ -212,7 +215,7 @@ def _record_usage(name,error=False,usage=None,limits=None,activity=None):
         clean_activity={}
         for key in ('service','requested_model','actual_model'):
             value=activity.get(key)
-            if key=='service' and value in ('Claude Code','Codex','Codex with Pool','Pool only','Ollama',*API_LABELS):clean_activity[key]=value
+            if key=='service' and value in ('Claude Code','Codex','Codex with Pool','Pool only','Ollama',*api_labels()):clean_activity[key]=value
             elif key!='service' and isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',value):clean_activity[key]=value
         for key in ('workers_started','workers_completed','duration_ms','timestamp','input','output','cached'):
             if type(activity.get(key)) is int and activity[key]>=0:clean_activity[key]=activity[key]
@@ -229,7 +232,7 @@ def _record_usage(name,error=False,usage=None,limits=None,activity=None):
             if type(usage.get('cached')) is int:row['cached']+=usage['cached'];row['cache_input']+=usage['input']
         if clean_activity and clean_activity.get('cache') in ('missed','unreported'):row['cache_misses']+=1
         if isinstance(limits,list) and limits:row['limits']=limits
-        names=SERVICE_NAMES
+        names=service_names()
         c['usage']={n:{k:v for k,v in rows[n].items() if k!='name'} for n in names}
         c['usage_since']=c.get('usage_since') or datetime.date.today().isoformat()
         if clean_activity is not None:
@@ -252,18 +255,18 @@ def stats_data():
     # Third-party mode works without the plugin, so a missing one needs no hint there.
     hint=plugin['state']=='outdated' or plugin['state']=='missing' and active_service()!='All models'
     return {**data,'plugin':{**plugin,'hint':hint},'ollama':{**state,'enabled':'ollama' not in visibility(c)['hidden_providers']}}
-CARDS=(('claude','Claude','subscription'),('codex','Codex','subscription'),('pool','Codex with Pool','pool'),*((provider,spec.label,'api') for provider,spec in API_PROVIDERS.items()),('ollama','Ollama','local'))
-CARD_IDS=tuple(x[0] for x in CARDS)
+def card_rows():return (('claude','Claude','subscription'),('codex','Codex','subscription'),('pool','Codex with Pool','pool'),*((provider,spec.label,'api') for provider,spec in API_PROVIDERS.items()),('ollama','Ollama','local'))
+def card_ids():return tuple(x[0] for x in card_rows())
 def _card_settings(c):
-    stored=c.get('cards') if isinstance(c.get('cards'),dict) else {}
+    known=card_ids();stored=c.get('cards') if isinstance(c.get('cards'),dict) else {}
     order=stored.get('order') if isinstance(stored.get('order'),list) else []
     shown=stored.get('shown') if isinstance(stored.get('shown'),dict) else {}
-    order=list(dict.fromkeys(x for x in order if x in CARD_IDS))
-    for index,card in enumerate(CARD_IDS):
+    order=list(dict.fromkeys(x for x in order if x in known))
+    for index,card in enumerate(known):
         if card in order:continue
-        before=next((x for x in reversed(CARD_IDS[:index]) if x in order),None)
+        before=next((x for x in reversed(known[:index]) if x in order),None)
         order.insert(order.index(before)+1 if before else 0,card)
-    return {'order':order,'shown':{x:shown[x] for x in CARD_IDS if type(shown.get(x)) is bool}}
+    return {'order':order,'shown':{x:shown[x] for x in known if type(shown.get(x)) is bool}}
 def _card_ready(card,c):
     if card in ACCOUNT_PROVIDERS:
         signed=c.get('signed_in')
@@ -273,7 +276,7 @@ def _card_ready(card,c):
     try:return bool(ollama.binary_path())
     except ValueError:return False
 def cards(c):
-    settings=_card_settings(c);known={x[0]:x for x in CARDS};rows=[]
+    settings=_card_settings(c);known={x[0]:x for x in card_rows()};rows=[]
     for card in settings['order']:
         _,service,kind=known[card];ready=_card_ready(card,c)
         row={'id':card,'service':service,'kind':kind,'ready':ready,'visible':settings['shown'].get(card,ready),'automatic':card not in settings['shown']}
@@ -282,9 +285,9 @@ def cards(c):
     return rows
 def set_cards(data):
     if not isinstance(data,dict) or set(data)!={'order','shown'}:raise ValueError('Invalid card settings.')
-    order,shown=data['order'],data['shown']
-    if not isinstance(order,list) or any(x not in CARD_IDS for x in order) or len(set(order))!=len(order):raise ValueError('Invalid card settings.')
-    if not isinstance(shown,dict) or any(x not in CARD_IDS or type(v) is not bool for x,v in shown.items()):raise ValueError('Invalid card settings.')
+    order,shown=data['order'],data['shown'];known=card_ids()
+    if not isinstance(order,list) or any(x not in known for x in order) or len(set(order))!=len(order):raise ValueError('Invalid card settings.')
+    if not isinstance(shown,dict) or any(x not in known or type(v) is not bool for x,v in shown.items()):raise ValueError('Invalid card settings.')
     update_config(lambda c:c.update(cards={'order':order,'shown':shown}))
     return stats_data()
 def reset_usage():
@@ -308,6 +311,7 @@ def usage_data():
 def refresh_usage():
     errors=[]
     for provider,spec in API_PROVIDERS.items():
+        if not spec.balance_path:continue
         try:_refresh_balance(provider,spec)
         except (OSError,ValueError,AttributeError) as ex:errors.append(f'Could not load the {spec.label} balance: {ex}')
     data=refresh_limits(manual=True)
@@ -384,9 +388,11 @@ def _run_json_usage(args,**kw):
         if isinstance(model,str) and model:actual_model=model
     if actual_model:total['actual_model']=actual_model
     return p,total
-def api_target(provider,c):
+def api_origin(provider,c):
     spec=API_PROVIDERS[provider];name=provider+'_endpoint'
-    origin=paths.origin(provider_paths(c).get(name,spec.endpoint),key=name)
+    return spec.endpoint if spec.custom else paths.origin(provider_paths(c).get(name,spec.endpoint),key=name)
+def api_target(provider,c):
+    spec=API_PROVIDERS[provider];origin=api_origin(provider,c)
     key=c.get(provider+'_key','') if origin==spec.endpoint else (c.get(provider+'_endpoint_keys') or {}).get(origin,'')
     return origin,key.strip()
 
@@ -410,12 +416,14 @@ def api_models(provider='deepseek'):
     req=urllib.request.Request(origin+spec.models_path,headers={'Authorization':'Bearer '+key})
     try:
         with api_open(provider,origin,req,timeout=30) as res:data=json.loads(res.read())
-    except (urllib.error.URLError,TimeoutError,json.JSONDecodeError) as ex:raise ValueError(f'Could not load the {spec.label} model list: {ex}') from ex
+    except (urllib.error.URLError,TimeoutError,json.JSONDecodeError) as ex:
+        if not spec.manual_models:raise ValueError(f'Could not load the {spec.label} model list: {ex}') from ex
+        data={'data':[{'id':x} for x in spec.manual_models]}
     rows=data.get('data',[]) if isinstance(data,dict) else []
     ids=list(dict.fromkeys(x['id'] for x in rows if isinstance(x,dict) and isinstance(x.get('id'),str) and x['id'] and x['id'].startswith(spec.model_prefix)))
     if not ids:raise ValueError(spec.label+' returned no model IDs.')
     def save(c):
-        if api_target(provider,c)[0]!=origin:raise ValueError(spec.label+' address changed. Refresh the model list again.')
+        if api_origin(provider,c)!=origin:raise ValueError(spec.label+' address changed. Refresh the model list again.')
         if c.get(provider+'_model') not in ids:c[provider+'_model']=spec.default_model if spec.default_model in ids else ids[0]
         c[provider+'_models']=ids
     update_config(save)
@@ -463,6 +471,54 @@ def set_key(provider='deepseek'):
                 raise ValueError(f'Use a separate key for each {label} address.')
             keys[origin]=key
     update_config(save)
+def save_custom_provider(data):
+    allowed={'id','label','base_url','adapter','models'}
+    if not isinstance(data,dict) or data.keys()-allowed:raise ValueError('Invalid provider.')
+    label,models,name=data.get('label'),data.get('models') or [],data.get('id')
+    label=label.strip() if isinstance(label,str) else ''
+    if not 1<=len(label)<=40 or ' · ' in label or not label.isprintable():raise ValueError('Enter a name with 1 to 40 characters.')
+    if data.get('adapter') not in ('anthropic','openai_chat'):raise ValueError('Choose the API type.')
+    if not isinstance(models,list) or any(not isinstance(x,str) or not re.fullmatch(MODEL_ID,x) for x in models):raise ValueError('Invalid model ID.')
+    origin,path=paths.base_url(data.get('base_url'))
+    row=dict(label=label,origin=origin,path=path,adapter=data['adapter'],models=list(dict.fromkeys(models)))
+    name=name or 'custom-'+secrets.token_hex(4)
+    def save(c):
+        rows=c.setdefault('custom_providers',{})
+        if data.get('id') and name not in rows:raise ValueError('Unknown provider.')
+        taken={x.casefold() for x in (*service_names(),'Claude') if name not in rows or x!=rows[name]['label']}
+        if label.casefold() in taken:raise ValueError('This name is already in use.')
+        old=rows.get(name)
+        if old and old['label']!=label and isinstance(c.get('usage'),dict) and old['label'] in c['usage']:c['usage'][label]=c['usage'].pop(old['label'])
+        if old and (old['origin'],old['path'])!=(origin,path):
+            for key in ('_model','_models','_prices'):c.pop(name+key,None)
+        rows[name]=row
+    update_config(save)
+    return {'id':name}
+def remove_custom_provider(name):
+    def change(c):
+        row=(c.get('custom_providers') or {}).pop(name,None)
+        if row is None:raise ValueError('Unknown provider.')
+        for key in [x for x in c if x.startswith(name+'_')]:del c[key]
+        for key in ('free_only','unfunded','provider_accounts'):
+            if isinstance(c.get(key),dict):c[key].pop(name,None)
+        if isinstance(c.get('usage'),dict):c['usage'].pop(row['label'],None)
+        stored=c.get('cards')
+        if isinstance(stored,dict):
+            stored['order']=[x for x in stored.get('order',[]) if x!=name];stored.get('shown',{}).pop(name,None)
+        hidden=visibility(c)
+        c['visibility']={'hidden_providers':[x for x in hidden['hidden_providers'] if x!=name],'hidden_models':[x for x in hidden['hidden_models'] if not x.startswith(name+':')]}
+        if isinstance(c.get('failover'),dict):c['failover']['chain']=[x for x in c['failover'].get('chain',[]) if x[0]!=name]
+        if isinstance(c.get('all_routes'),dict):
+            gone={key for key,route in c['all_routes'].items() if isinstance(route,list) and route and route[0]==name}
+            c['all_routes']={k:v for k,v in c['all_routes'].items() if k not in gone}
+            c['all_models']=[x for x in c.get('all_models',[]) if x not in gone]
+            c['all_labels']={k:v for k,v in c.get('all_labels',{}).items() if k not in gone}
+    update_config(change)
+    return {'removed':name}
+def list_providers():
+    c=config();rows=c.get('custom_providers') or {}
+    return [dict(id=name,label=spec.label,adapter=spec.adapter,base_url=spec.endpoint+spec.models_path.removesuffix('/models'),symbol=spec.symbol,note=spec.note,
+        custom=spec.custom,keychain=spec.keychain,models=rows.get(name,{}).get('models',[])) for name,spec in API_PROVIDERS.items()]
 def read(p):
     d=json.loads(safe(p).read_bytes())
     if not isinstance(d,dict):raise ValueError(str(p))
@@ -547,8 +603,8 @@ def switch(mode,api_model=None):
         if mode in API_PROVIDERS:update_config(lambda c:c.update({mode+'_model':previous_model}))
         raise
     if folder!=STATE/'original':shutil.rmtree(folder,ignore_errors=True)
-PROVIDERS=(*((provider,spec.label) for provider,spec in API_PROVIDERS.items()),('codex','Codex'),('pool','Codex with Pool'),('pool-only','Pool only'),('claude','Claude Code'))
-ROUTE_PROVIDERS=tuple(provider for provider,_ in PROVIDERS)
+def catalog_providers():return (*((provider,spec.label) for provider,spec in API_PROVIDERS.items()),('codex','Codex'),('pool','Codex with Pool'),('pool-only','Pool only'),('claude','Claude Code'))
+def route_providers():return tuple(provider for provider,_ in catalog_providers())
 def visibility(c=None):
     stored=(config() if c is None else c).get('visibility')
     if not isinstance(stored,dict):stored={}
@@ -556,7 +612,7 @@ def visibility(c=None):
 def _is_visible(hidden,provider,model):
     return provider not in hidden['hidden_providers'] and provider+':'+model not in hidden['hidden_models']
 def _discover_models(skip=()):
-    found={provider:[] for provider,_ in PROVIDERS};plan=None
+    found={provider:[] for provider,_ in catalog_providers()};plan=None
     for provider in API_PROVIDERS:
         if provider not in skip and has_key(provider):found[provider]=list(config().get(provider+'_models',[]))
     if not {'codex','pool','pool-only'}<=set(skip):
@@ -576,9 +632,9 @@ def _discover_models(skip=()):
 def _all_catalog(discovered=None,hidden=None):
     hidden=visibility() if hidden is None else hidden
     found,claude_plan=discovered or _discover_models(hidden['hidden_providers'])
-    models=[];routes={};names=dict(PROVIDERS)
+    models=[];routes={};names=dict(catalog_providers())
     if claude_plan:names['claude']+=' · '+claude_plan.title()
-    for provider,_ in PROVIDERS:
+    for provider,_ in catalog_providers():
         for actual in found[provider]:
             if not _is_visible(hidden,provider,actual):continue
             name=actual if provider=='claude' else f"router-{hashlib.sha256((provider+':'+actual).encode()).hexdigest()[:20]}/claude-sonnet-4-6"
@@ -595,11 +651,11 @@ def _all_catalog(discovered=None,hidden=None):
 def model_options():
     found,_=_discover_models();hidden=visibility()
     providers=[dict(id=provider,label=label,available=bool(found[provider]),enabled=provider not in hidden['hidden_providers'],
-        models=[dict(id=model,enabled=provider+':'+model not in hidden['hidden_models']) for model in dict.fromkeys(found[provider]+[x.partition(':')[2] for x in hidden['hidden_models'] if x.startswith(provider+':')])]) for provider,label in PROVIDERS]
+        models=[dict(id=model,enabled=provider+':'+model not in hidden['hidden_models']) for model in dict.fromkeys(found[provider]+[x.partition(':')[2] for x in hidden['hidden_models'] if x.startswith(provider+':')])]) for provider,label in catalog_providers()]
     providers.append(dict(id='ollama',label='Ollama (local, plugin only)',available=True,enabled='ollama' not in hidden['hidden_providers'],models=[]))
     return {'providers':providers}
 def set_visibility(data):
-    known={provider for provider,_ in PROVIDERS}|{'ollama'}
+    known={provider for provider,_ in catalog_providers()}|{'ollama'}
     if not isinstance(data,dict) or set(data)!={'hidden_providers','hidden_models'} or any(not isinstance(v,list) or any(not isinstance(x,str) for x in v) for v in data.values()):raise ValueError('Invalid model selection.')
     if not set(data['hidden_providers'])<=known or any(x.partition(':')[0] not in known or not x.partition(':')[2] for x in data['hidden_models']):raise ValueError('Invalid model selection.')
     hidden={key:sorted(set(value)) for key,value in data.items()}
@@ -645,7 +701,7 @@ def tier_catalog(models,routes):
     suffixes=('claude-haiku-4-5','claude-sonnet-4-6','claude-opus-4-6','claude-fable-5')
     aliases=dict(routes)
     ordered=[]
-    provider_rank={provider:rank for rank,provider in enumerate(ROUTE_PROVIDERS)}
+    provider_rank={provider:rank for rank,provider in enumerate(route_providers())}
     family_rank={'pro':0,'flash':1,'astra':0,'sol':1,'terra':2,'luna':3,
                  'opus':1,'sonnet':2,'haiku':3,'fable':0}
     for i,item in enumerate(models):
@@ -1464,7 +1520,7 @@ class Handler(BaseHTTPRequestHandler):
                 for x in ids:
                     item=dict(id=x,type='model',display_name=labels.get(x,x))
                     route=routes.get(x) if isinstance(routes,dict) else None
-                    if isinstance(route,list) and len(route)==2 and route[0] in ROUTE_PROVIDERS:
+                    if isinstance(route,list) and len(route)==2 and route[0] in route_providers():
                         item['reasoning_efforts']=model_reasoning_efforts(route[0],route[1])
                     data.append(item)
                 return self.reply(200,dict(data=data,has_more=False))
@@ -1482,7 +1538,7 @@ class Handler(BaseHTTPRequestHandler):
                 requested=d.get('model');c=config()
                 if not isinstance(requested,str) or requested not in c.get('all_routes',{}):raise ValueError('Unknown or disabled model: '+str(requested))
                 all_route=c.get('all_routes',{}).get(requested)
-                if not isinstance(all_route,list) or len(all_route)!=2 or all_route[0] not in ROUTE_PROVIDERS or not isinstance(all_route[1],str):raise ValueError('Unknown route for model: '+str(requested))
+                if not isinstance(all_route,list) or len(all_route)!=2 or all_route[0] not in route_providers() or not isinstance(all_route[1],str):raise ValueError('Unknown route for model: '+str(requested))
                 provider,actual=all_route
                 requested_effort=d.pop('router_effort',None)
                 if requested_effort is not None:
@@ -1490,7 +1546,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(requested_effort,str) or requested_effort not in allowed:
                         raise ValueError('Invalid router_effort for this model. Allowed: '+', '.join(allowed))
                 if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',actual):activity['requested_model']=actual
-                name=dict(PROVIDERS)[provider]
+                name=dict(catalog_providers())[provider]
                 if provider!='claude':d=with_external_rules(d)
                 check=GUARD.before(name,actual,d)
                 if provider in API_PROVIDERS:
@@ -1552,6 +1608,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
     os.umask(0o077)
     if len(sys.argv)<2:raise ValueError('Usage: router.py COMMAND')
+    if CONFIG.exists():config()
     if sys.argv[1]=='serve':
         server=ThreadingHTTPServer(('127.0.0.1',router_port()),Handler)
         server.token=init()
@@ -1566,6 +1623,9 @@ if __name__=='__main__':
         save_provider_paths(json.load(sys.stdin));print(json.dumps(describe_provider_paths(),ensure_ascii=False))
     elif sys.argv[1]=='set-key':set_key(*sys.argv[2:3])
     elif sys.argv[1]=='has-key':sys.exit(0 if has_key(*sys.argv[2:3]) else 1)
+    elif sys.argv[1]=='providers':print(json.dumps(list_providers(),ensure_ascii=False))
+    elif sys.argv[1]=='provider-save':print(json.dumps(save_custom_provider(json.load(sys.stdin))))
+    elif sys.argv[1]=='provider-remove' and len(sys.argv)==3:print(json.dumps(remove_custom_provider(sys.argv[2])))
     elif sys.argv[1]=='active-service':print(active_service())
     elif sys.argv[1]=='health-status':
         try:

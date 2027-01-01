@@ -96,11 +96,12 @@ class CardTests(StateTests):
         kimi = next(x for x in data['cards'] if x['id'] == 'kimi')
         self.assertEqual((kimi['visible'], kimi['ready'], kimi['automatic']), (True, False, False))
         self.assertNotIn('codex', self.visible())
-        self.assertEqual(set(x['id'] for x in data['cards']), set(r.CARD_IDS))
+        self.assertEqual(set(x['id'] for x in data['cards']), set(r.card_ids()))
 
     def test_order_is_kept_and_new_cards_join_their_neighbour(self):
         r.set_cards({'order': ['ollama', 'deepseek', 'codex', 'claude', 'pool'], 'shown': {}})
-        self.assertEqual([x['id'] for x in r.cards(r.config())], ['ollama', 'deepseek', 'kimi', 'codex', 'claude', 'pool'])
+        new = [x for x, spec in API_PROVIDERS.items() if spec.keychain]
+        self.assertEqual([x['id'] for x in r.cards(r.config())], ['ollama', 'deepseek', 'kimi', *new, 'codex', 'claude', 'pool'])
 
     def test_invalid_settings_are_rejected(self):
         for value in ({}, {'order': ['other'], 'shown': {}}, {'order': ['kimi', 'kimi'], 'shown': {}}, {'order': [], 'shown': {'kimi': 1}}):

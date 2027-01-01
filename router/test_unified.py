@@ -73,7 +73,7 @@ class UnifiedCatalogTests(unittest.TestCase):
         self.assertEqual(profile['inferenceModels'][0]['labelOverride'], 'DeepSeek · deepseek-live')
         self.assertEqual(profile['inferenceModels'][1]['labelOverride'], 'Codex · codex-live')
         self.assertEqual(profile['inferenceModels'][2]['labelOverride'], 'Codex with Pool · pool-live')
-        self.assertNotIn('All models', r.SERVICE_NAMES)
+        self.assertNotIn('All models', r.service_names())
 
     def test_tier_catalog_groups_providers_and_orders_by_strength(self):
         names = ['claude-haiku-4-5', 'gpt-6.3-terra', 'deepseek-flash', 'gpt-6.2-sol',

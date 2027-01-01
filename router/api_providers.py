@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 
@@ -26,6 +27,10 @@ def _deepseek_effort(body, effort):
         body['output_config'] = {'effort': effort}
 
 
+def _chat_effort(body, effort):
+    body['reasoning_effort'] = effort
+
+
 def _kimi_effort(body, effort):
     body.pop('thinking', None)
     body['output_config'] = {'effort': effort}
@@ -45,6 +50,20 @@ class ApiProvider:
     model_prefix: str = ''
     default_model: str = ''
     strict_effort: bool = False
+    adapter: str = 'anthropic'
+    messages_path: str = '/anthropic/v1/messages'
+    free_proof: str = None
+    price_fields: tuple = ('prompt', 'completion')
+    affinity_header: str = ''
+    request_bytes: int = 0
+    request_tokens: int = 0
+    max_output: int = 0
+    cache_guard: bool = True
+    keychain: bool = False
+    replay_reasoning: bool = False
+    custom: bool = False
+    manual_models: tuple = ()
+    note: str = ''
 
     def prepare(self, body, model, effort=None):
         allowed = self.efforts.get(model, ())
@@ -57,7 +76,16 @@ class ApiProvider:
                 body['output_config'] = dict(body['output_config'], effort=higher[0] if higher else allowed[-1])
 
 
-API_PROVIDERS = {
+def _free(label, endpoint, base, default_model, symbol, color, **values):
+    adapter = values.get('adapter', 'anthropic')
+    values.setdefault('set_effort', _deepseek_effort if adapter == 'anthropic' else _chat_effort)
+    return ApiProvider(label=label, endpoint=endpoint, models_path=base + '/models',
+                       messages_path=base + ('/messages' if adapter == 'anthropic' else '/chat/completions'),
+                       balance_path='', balance=None, symbol=symbol, color=color, default_model=default_model,
+                       cache_guard=False, keychain=True, **values)
+
+
+BUILT_IN = {
     'deepseek': ApiProvider(
         label='DeepSeek', endpoint='https://api.deepseek.com', models_path='/models',
         balance_path='/user/balance', balance=_deepseek_balance, set_effort=_deepseek_effort,
@@ -69,4 +97,58 @@ API_PROVIDERS = {
         symbol='moon.stars.fill', color='pink', model_prefix='kimi-', default_model='kimi-k3.2-flash', strict_effort=True,
         efforts={'kimi-k3.2-flash': EFFORT_ORDER,
                  **dict.fromkeys(('kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3'), ('low', 'high', 'max'))}),
+    'nvidia': _free(
+        'NVIDIA NIM', 'https://integrate.api.nvidia.com', '/v1', 'moonshotai/kimi-k3.1-pro', 'cpu', 'mint',
+        adapter='openai_chat', replay_reasoning=True, efforts={'moonshotai/kimi-k3.1-pro': ('low', 'medium', 'high', 'max')},
+        note='Trial credits for testing and evaluation. Do not send confidential data.'),
+    'orcarouter': _free(
+        'OrcaRouter', 'https://api.orcarouter.ai', '/v1', 'deepseek/deepseek-v4.1-flash-1214-free', 'water.waves', 'cyan',
+        adapter='openai_chat', replay_reasoning=True, free_proof='price', price_fields=('request',),
+        affinity_header='X-OrcaRouter-Session-Id'),
+    'openrouter': _free(
+        'OpenRouter', 'https://openrouter.ai', '/api/v1', 'openrouter/free', 'arrow.triangle.branch', 'purple',
+        free_proof='price', affinity_header='x-session-id',
+        note='The free router can pick a different model for each chat.'),
+    'munito': _free(
+        'Munito AI', 'https://api.eu.munito.ai', '/inference/v1', 'deepseek-ai/deepseek-v4.1-flash-1214', 'bolt.fill', 'yellow',
+        free_proof='account', affinity_header='x-session-affinity', request_tokens=256000,
+        efforts={'deepseek-ai/deepseek-v4.1-flash-1214': ('off', 'low', 'high', 'max')},
+        note='The same model costs money on a funded account. Free requests have a limit of 256,000 tokens.'),
+    'vaaya': _free(
+        'Vaaya', 'https://vaaya.ai', '/api/llm/v1', 'deepseek/deepseek-v4.1-flash:free', 'wind', 'red',
+        free_proof='price', request_bytes=524288, max_output=8192,
+        note='Keep "Keep going on credit" off in your Vaaya account. The Router cannot check it.'),
+    'tokenrouter': _free(
+        'TokenRouter', 'https://api.tokenrouter.com', '/v1', 'deepseek/deepseek-v4.1-flash-1214-free', 'point.3.connected.trianglepath.dotted', 'brown',
+        note='No published proof that this model is free.'),
 }
+
+
+def _custom(row):
+    return _free(row['label'], row['origin'], row['path'], '', 'server.rack', 'gray', adapter=row['adapter'],
+                 free_proof='price', custom=True, manual_models=tuple(row['models']))
+
+
+class Providers(Mapping):
+    def __init__(self):
+        self._rows = None
+        self._all = dict(BUILT_IN)
+
+    def __getitem__(self, name):
+        return self._all[name]
+
+    def __iter__(self):
+        return iter(self._all)
+
+    def __len__(self):
+        return len(self._all)
+
+    def sync(self, config):
+        rows = config.get('custom_providers')
+        rows = rows if isinstance(rows, dict) else {}
+        if rows != self._rows:
+            self._all = {**BUILT_IN, **{name: _custom(row) for name, row in rows.items()}}
+            self._rows = {name: dict(row) for name, row in rows.items()}
+
+
+API_PROVIDERS = Providers()

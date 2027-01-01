@@ -23,6 +23,10 @@ for line in sys.stdin:
 '''
 
 
+def guarded():
+    return [(provider, name) for provider, name in r.catalog_providers() if provider not in r.API_PROVIDERS or r.API_PROVIDERS[provider].cache_guard]
+
+
 def chat(steps, size=40000):
     messages = [user('x' * size)]
     for step in range(steps):
@@ -91,7 +95,7 @@ class ProviderCacheTests(unittest.TestCase):
         pool = sessions.Sessions()
         self.addCleanup(pool.close)
         self.deepseek = []
-        routes = {provider: [provider, 'm'] for provider, _ in r.PROVIDERS}
+        routes = {provider: [provider, 'm'] for provider, _ in r.catalog_providers()}
         contexts = (patch.object(r, 'SESSIONS', pool), patch.object(r, 'GUARD', cache_guard.CacheGuard()),
                     patch.dict(os.environ, {'FAKE_LOG': str(root / 'log')}),
                     patch.multiple(r, STATE=root / 'state', CONFIG=root / 'state/config.json'),
@@ -129,7 +133,7 @@ class ProviderCacheTests(unittest.TestCase):
         return replies[0]
 
     def test_every_provider_reuses_the_cache(self):
-        for provider, name in r.PROVIDERS:
+        for provider, name in guarded():
             with self.subTest(provider=provider):
                 for step in range(3):
                     status, data = self.send(provider, chat(step), [{'type': 'text', 'text': f'x-anthropic-billing-header: {step}'}, {'type': 'text', 'text': 'rules'}])
@@ -149,7 +153,7 @@ class ProviderCacheTests(unittest.TestCase):
         with ignore('hybrid'), ignore('pool_request'), ignore('claude_request'), \
              patch.object(r, 'codex_request', side_effect=lambda d, binary, usage, **kwargs: usage.update(input=200000, output=1, cached=0, measured=True) or {'type': 'text', 'text': 'ok'}), \
              patch.object(r, '_body_usage', return_value={'input': 200000, 'output': 1, 'cached': 0, 'measured': True}):
-            for provider, name in r.PROVIDERS:
+            for provider, name in guarded():
                 with self.subTest(provider=provider):
                     codes = [self.send(provider, chat(step))[0] for step in range(4)]
                     self.assertEqual(codes, [200, 200, 200, 422])

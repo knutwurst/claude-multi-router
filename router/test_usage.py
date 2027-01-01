@@ -86,7 +86,7 @@ class UsageTests(unittest.TestCase):
     r._record_usage('Codex',error=True)
     data=r.usage_data()
     self.assertEqual(data['since'],r.config()['usage_since'])
-    self.assertEqual([x['name'] for x in data['services']],list(r.SERVICE_NAMES))
+    self.assertEqual([x['name'] for x in data['services']],list(r.service_names()))
     codex=next(x for x in data['services'] if x['name']=='Codex')
     self.assertEqual((codex['requests'],codex['errors'],codex['input'],codex['output'],codex['measured']),(2,1,10,6,1))
     self.assertIsNone(next(x for x in data['services'] if x['name']=='DeepSeek')['quota'])

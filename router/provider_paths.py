@@ -37,6 +37,17 @@ def origin(value, local=False, key='ollama_endpoint'):
     return f'{parts.scheme}://{host}' + (f':{port}' if port is not None and (local or port != 443) else '')
 
 
+def base_url(value):
+    error = ValueError('Enter an HTTPS address like https://api.example.com/v1, without credentials or query.')
+    match = re.fullmatch(r'(https://[^/?#]+)((?:/[A-Za-z0-9._~-]+)*)/?', value) if isinstance(value, str) else None
+    if not match or any(part in ('.', '..') for part in match[2].split('/')):
+        raise error
+    try:
+        return origin(match[1], key='deepseek_endpoint'), match[2]
+    except ValueError:
+        raise error from None
+
+
 def settings(config):
     return (config.get('settings') or {}).get('provider_paths') or {}
 
