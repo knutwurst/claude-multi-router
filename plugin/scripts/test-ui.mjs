@@ -132,10 +132,11 @@ export const update = async (_, one, change) => { states.set(one, change(await r
   ]
   const stored = new Map()
   let session = 'one'
+  let transcript = []
   const host = { ui: { ...$.ui, invalidate: () => {} }, env: { get: async name => name === 'HOME' ? '/fixture' : undefined },
     fs: { read: async () => JSON.stringify({ port: 17843, gateway_token: 'test', ollama: false }) },
     store: { get: async key => stored.get(key), set: async (key, value) => { stored.set(key, structuredClone(value)) } },
-    session: { id: async () => session },
+    session: { id: async () => session, messages: async () => { if (!transcript) throw new Error('No session is bound.'); return transcript } },
     http: { fetch: async url => ({ ok: true, status: 200, headers: {}, text: url.endsWith('/health') ? 'OK' : JSON.stringify({ data: list }) }) } }
   const fire = event => hooks.find(one => one.event === event).handler(host, {}, async () => ({}))
   const bar = () => hooks.find(one => one.event === 'ui.render' && one.match.component === 'AbovePrompt')
@@ -173,4 +174,40 @@ export const update = async (_, one, change) => { states.set(one, change(await r
   await pick('service', 'Kimi')
   assert.deepEqual((await chosen())[1], 'kimi-pro', 'a damaged entry is ignored')
   console.log('Service memory tests passed')
+
+  const mode = async value => { await named(await bar(), 'Button').find(node => node.props.key === `mode-${value}`).props.onPress() }
+  const setting = async id => {
+    session = id
+    await fire('classic.SessionStart')
+    const { owner, preferences } = await getChat(host)
+    assert.equal(owner, id)
+    return preferences
+  }
+  const { getChat } = await import(pathToFileURL(join(dist, 'runtime.js')).href)
+  const { initial } = await import(pathToFileURL(join(dist, 'settings.js')).href)
+  await pick('service', 'Codex with Pool')
+  await pick('model', 'astra')
+  await pick('reasoning-effort', 'low')
+  await mode('subagent')
+  const subagent = { enabled: true, mode: 'subagent', model: 'astra', fullEffort: 'low' }
+  assert.deepEqual(await setting('four'), subagent, 'a new chat starts with the last setting')
+  assert.deepEqual(await chosen(), ['Codex with Pool', 'astra', 'low'])
+  await getChat(host, 'pin')
+  await setting('five')
+  await mode('never')
+  assert.deepEqual(await setting('six'), { ...subagent, enabled: false }, 'off carries over and keeps the model')
+  assert.deepEqual(await setting('four'), subagent, 'a used chat keeps its own setting')
+  await getChat(host, 'pin')
+  assert.deepEqual(await setting('seven'), { ...subagent, enabled: false }, 'using an older chat does not change the last setting')
+  transcript = undefined
+  assert.deepEqual(await setting('starting'), initial)
+  transcript = []
+  assert.deepEqual((await chosen())[1], 'astra', 'the last setting appears once the session is ready')
+  assert.equal((await getChat(host)).preferences.fullEffort, 'low')
+  transcript = [{ role: 'user' }, { role: 'assistant' }]
+  assert.deepEqual(await setting('older'), initial, 'an older chat without a setting stays off')
+  transcript = []
+  stored.set('last-setting-v1', { enabled: 'odd' })
+  assert.deepEqual(await setting('eight'), initial, 'a damaged last setting is ignored')
+  console.log('New chat setting tests passed')
 } finally { await rm(temp, { recursive: true, force: true }) }

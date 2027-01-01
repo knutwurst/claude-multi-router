@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
-import { defaultEndpoint, initial, pinChat, readEndpoint, readPreferences, route, savePreferences } from './settings'
+import { defaultEndpoint, initial, pinChat, readEndpoint, readPreferences, route, savePreferences, startPreferences } from './settings'
 import type { Preferences, SavedPreferences, ViewState } from '../types'
 
 const empty: ViewState = {
@@ -45,7 +45,7 @@ function selection(preferences: SavedPreferences, endpoint: string) {
   return { preferences, endpoint, route: route(preferences) }
 }
 
-type Chat = { id: string; selected?: ReturnType<typeof selection>; stored?: boolean }
+type Chat = { id: string; selected?: ReturnType<typeof selection>; stored?: boolean; isProvisional?: boolean }
 let active: Chat | undefined
 export function endChat(id: string) {
   if (active?.id === id) active = undefined
@@ -57,26 +57,31 @@ export async function getChat($: EngineInterface, source?: 'cached' | 'pin') {
   const chat = active
   const previous = await read($, view).catch(() => empty)
   const state = forSession(previous, id)
-  if (source === 'cached' && chat.selected) return { ...atEndpoint(state, chat.selected.endpoint), owner: id, ...chat.selected }
+  if (source === 'cached' && chat.selected && !chat.isProvisional) return { ...atEndpoint(state, chat.selected.endpoint), owner: id, ...chat.selected }
 
   const owner = await preferenceOwner($, id, source === 'pin')
   const saved = await findSettings($, id, owner, chat.stored === false)
   chat.stored = !!saved
   const mirrored = previous.owner === id && previous.preferences.enabled != null
     ? { preferences: previous.preferences, endpoint: previous.endpoint || undefined } : undefined
-  const start = saved ?? chat.selected ?? mirrored ?? { preferences: initial, endpoint: undefined }
+  const wasProvisional = chat.isProvisional
+  const known = saved ?? (wasProvisional ? undefined : chat.selected ?? mirrored)
+  const fresh = known ? undefined : await startPreferences($)
+  const isProvisional = !known && !fresh
+  const start = known ?? { preferences: fresh ?? initial, endpoint: undefined }
   const preferences = start.preferences
   const endpoint = start.endpoint ?? chat.selected?.endpoint ?? mirrored?.endpoint ?? await defaultEndpoint($)
   if (active !== chat || id !== await $.session.id()) throw new Error('Chat changed while reading settings.')
   let selected = selection(preferences, endpoint)
-  if (source === 'pin' && (saved?.owner !== owner || saved.endpoint === undefined)) {
+  if (source === 'pin' && !isProvisional && (saved?.owner !== owner || saved.endpoint === undefined)) {
     const pinned = await pinChat($, owner, preferences, endpoint)
     if (active !== chat || id !== await $.session.id()) throw new Error('Chat changed while saving settings.')
     selected = selection(pinned.preferences, pinned.endpoint)
     chat.stored = true
   }
   chat.selected = selected
-  if (source !== 'cached' && (previous.owner !== id || previous.endpoint !== selected.endpoint ||
+  chat.isProvisional = isProvisional
+  if ((source !== 'cached' || wasProvisional && !isProvisional) && (previous.owner !== id || previous.endpoint !== selected.endpoint ||
       JSON.stringify(previous.preferences) !== JSON.stringify(selected.preferences))) {
     await updateView($, current => active === chat && current.owner === id
       ? { ...atEndpoint(current, selected.endpoint), preferences: selected.preferences } : current).catch(() => undefined)

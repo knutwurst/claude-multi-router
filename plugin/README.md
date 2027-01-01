@@ -17,7 +17,7 @@ The plugin adds `/router` to Claude Code in the terminal and in Claude Desktop's
 - `/router ollama NAME` selects a local Ollama model.
 - `/router load [NAME]` loads a local Ollama model before you need it, `/router unload [NAME]` frees its memory. Without a name, both use the Ollama model of this chat.
 
-New chats start with routing off. Claude Code saves your choice per chat. Picking a model in the bar keeps the mode you set. `/router model ID` turns on full routing unless you chose subagent mode.
+New chats start with the last setting you chose in any chat: service, model, reasoning effort and mode. Before your first choice, routing is off. Claude Code saves your choice per chat, so a change in one chat does not affect other chats you already use. Picking a model in the bar keeps the mode you set. `/router model ID` turns on full routing unless you chose subagent mode.
 
 The app controls the list. Open **Select models** there to hide services or single models. Claude Desktop shows up to 64 entries in the plugin's picker.
 

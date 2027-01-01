@@ -92,9 +92,9 @@ const server = createServer(async (req, res) => {
   res.end()
 })
 
-async function chat(prompts, resume, desktop, routed) {
+async function chat(prompts, resume, desktop, routed, plugin = true) {
   const url = 'http://127.0.0.1:' + server.address().port
-  const child = spawn('claude', ['-p', '--plugin-dir', join(home, 'plugin'), '--verbose', '--strict-mcp-config',
+  const child = spawn('claude', ['-p', ...(plugin ? ['--plugin-dir', join(home, 'plugin')] : []), '--verbose', '--strict-mcp-config',
     '--setting-sources', 'user', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--tools', 'Agent', '--allowedTools', 'Agent',
     '--max-turns', '4', ...(resume ? ['--resume', resume] : [])], {
@@ -155,15 +155,25 @@ try {
   assert.deepEqual(routes(), ['Claude','opaque:1'])
   await chat(['separate'])
   await chat(['resume','delegate-once','/router subagent','delegate-once','/router off','native'], session)
-  assert.deepEqual(routes(), ['Claude','opaque:1','Claude','opaque:1','opaque:1','opaque:1','opaque:1','Claude','opaque:1','Claude','Claude'])
-  for (const i of [1,3,4,5,6,8]) assert.equal(requests[i].body.router_effort, 'high')
-  for (const i of [0,2,7,9,10]) assert.equal(requests[i].body.router_effort, undefined)
+  assert.deepEqual(routes(), ['Claude','opaque:1','opaque:1','opaque:1','opaque:1','opaque:1','opaque:1','Claude','opaque:1','Claude','Claude'])
+  for (const i of [1,2,3,4,5,6,8]) assert.equal(requests[i].body.router_effort, 'high')
+  for (const i of [0,7,9,10]) assert.equal(requests[i].body.router_effort, undefined)
   assert.ok(requests[6].body.messages.some(m => Array.isArray(m.content) && m.content.some(b => b.type === 'tool_result' && b.tool_use_id === 'toolu_test_5')))
   const desktop = 'local_' + crypto.randomUUID()
   await chat(['existing','/router model opaque:1','routed'], undefined, desktop)
   await chat(['new'], undefined, 'local_' + crypto.randomUUID())
   await chat(['continued','/router off','off'], undefined, desktop)
-  assert.deepEqual(routes().slice(11), ['Claude','opaque:1','Claude','opaque:1','Claude'])
+  assert.deepEqual(routes().slice(11), ['Claude','opaque:1','opaque:1','opaque:1','Claude'])
+  const before = requests.length
+  const older = await chat(['without-plugin'], undefined, undefined, false, false)
+  await chat(['/router model opaque:1', '/router effort low', 'routed'])
+  const inherited = await chat(['inherits'])
+  assert.equal(requests.at(-1).body.router_effort, 'low')
+  await chat(['older'], older)
+  await chat(['/router off'])
+  await chat(['keeps'], inherited)
+  await chat(['starts-off'])
+  assert.deepEqual(routes().slice(before), ['Claude', 'opaque:1', 'opaque:1', 'Claude', 'opaque:1', 'Claude'])
   for (const failure of ['reject-request', 'redirect-request', 'interrupt-request']) {
     const start = requests.length
     await chat(['/router model opaque:1', failure])

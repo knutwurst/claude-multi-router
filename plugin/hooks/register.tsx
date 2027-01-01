@@ -134,6 +134,7 @@ export const register: Register = on => {
   on('classic.SessionStart', async ($, e, next) => {
     const result = await next(e)
     await refresh($)
+    await getChat($).catch(() => undefined)
     return result
   })
 

@@ -43,13 +43,33 @@ export async function readPreferences($: EngineInterface, id: string, _knownEmpt
 }
 
 export async function pinChat($: EngineInterface, id: string, seed: SavedPreferences, endpoint: string) {
-  return { preferences: await readPreferences($, id) ?? seed, endpoint }
+  const saved = await readPreferences($, id)
+  // A used chat keeps the setting it started with, even if the last setting changes later.
+  if (!saved) await $.store.set(key(id), seed).catch(() => undefined)
+  return { preferences: saved ?? seed, endpoint }
 }
 
 export async function savePreferences($: EngineInterface, id: string, patch: Partial<Preferences>, seed: { preferences: SavedPreferences }) {
   const value = validate({ ...seed.preferences, ...patch })
   await $.store.set(key(id), value)
+  // A failed write only costs the start setting of the next new chat.
+  await $.store.set(startKey, value).catch(() => undefined)
   return value
+}
+
+// The last setting chosen in any chat. Only new chats start with it.
+const startKey = 'last-setting-v1'
+
+// Returns undefined while Claude Code still starts the session and cannot tell if the chat is new.
+export async function startPreferences($: EngineInterface): Promise<SavedPreferences | undefined> {
+  const messages = await $.session.messages().catch(() => undefined)
+  if (!Array.isArray(messages)) return undefined
+  // A chat with replies but no saved setting is older than this plugin and stays off.
+  if (messages.some(row => row.role === 'assistant')) return initial
+  try {
+    const stored = await $.store.get(startKey)
+    return stored === undefined ? initial : validate(stored)
+  } catch { return initial }
 }
 
 // The last model and effort of each service. All chats share it, so it only fills in a service change.
