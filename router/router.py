@@ -6,6 +6,7 @@ import urllib.request,urllib.error,urllib.parse
 from sessions import CATALOGS,CODEX_CONFIG,CODEX_INSTRUCTIONS,REPAIR,SESSIONS,BadReply,RequestTooLarge,SessionUnavailable,TurnFailed,Thread,ClaudeThread,digest,image_files,parse_object,strip
 from cache_guard import CacheGuard,CacheIgnored
 import credentials
+import failover
 import free_only
 import limits as rate_limits
 import ollama
@@ -13,6 +14,7 @@ import openai_chat
 from api_providers import API_PROVIDERS
 import provider_paths as paths
 GUARD=CacheGuard()
+AFFINITY=failover.Affinity()
 STATE=Path(os.environ.get('CLAUDE_MULTI_ROUTER_HOME') or Path.home()/'Library/Application Support/Claude Multi Router').expanduser().resolve()
 CONFIG=STATE/'config.json'
 def local_settings():
@@ -460,6 +462,19 @@ def api_models(provider='deepseek'):
     refresh_live_limits(provider)
     if blocked:raise ValueError('Free Only is on. '+blocked)
     return ids
+def failover_settings(c):
+    stored=c.get('failover') if isinstance(c.get('failover'),dict) else {}
+    return {'enabled':stored.get('enabled') is True,'chain':[x for x in stored.get('chain',[]) if isinstance(x,list) and len(x)==2 and x[0] in API_PROVIDERS]}
+def set_failover(data):
+    chain=data.get('chain') if isinstance(data,dict) and set(data)=={'enabled','chain'} and type(data['enabled']) is bool else None
+    if not isinstance(chain,list) or len(chain)>10 or any(not isinstance(x,list) or len(x)!=2 or x[0] not in API_PROVIDERS or not isinstance(x[1],str) or not re.fullmatch(MODEL_ID,x[1]) for x in chain):raise ValueError('Invalid failover settings.')
+    update_config(lambda c:c.update(failover=data))
+    return failover_settings(config())
+def fallback_allowed(origin,route):
+    c=config();provider,model=route
+    if not has_key(provider) or not _is_visible(visibility(c),provider,model):return False
+    if free_only_on(origin[0],c) and not free_only_on(provider,c):return False
+    return not (API_PROVIDERS[provider].keychain and ledger().cooldown(provider,model,time.time()))
 def free_only_on(provider,c):return API_PROVIDERS[provider].keychain and (c.get('free_only') or {}).get(provider) is not False
 def free_service_reason(provider,c):
     spec=API_PROVIDERS[provider];account=provider_account(provider,c)
@@ -1645,6 +1660,7 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self,status,data,mime='application/json',headers=None):
         self.send_response(status);self.send_header('Content-Type',mime)
         for name,value in (headers or {}).items():self.send_header(name,value)
+        if getattr(self,'_switched',None):self.send_header('X-Router-Provider',self._switched)
         self._reply_started=True
         self.end_headers()
         if hasattr(data,'read1'):
@@ -1653,6 +1669,30 @@ class Handler(BaseHTTPRequestHandler):
                 if not b:break
                 self.wfile.write(b)
         else:self.wfile.write(data if isinstance(data,bytes) else json.dumps(data).encode())
+    def _serve(self,provider,model,body,effort,seen):
+        settings=failover_settings(config());origin=(provider,model)
+        if not settings['enabled']:self._forward(provider,model,body,effort,seen);return origin
+        chat=chat_key(body);sticky=AFFINITY.get(chat,origin,time.time())
+        fallbacks=failover.candidates(settings['chain'],origin)
+        if sticky in fallbacks and fallback_allowed(origin,sticky):routes=[sticky,origin,*(x for x in fallbacks if x!=sticky)]
+        else:routes=[origin,*fallbacks]
+        first=None
+        for route in routes:
+            if route!=origin and not fallback_allowed(origin,route):continue
+            self._switched=route[0] if route!=origin else None
+            try:self._forward(*route,body,effort if effort in model_reasoning_efforts(*route) else None,seen)
+            except (ProviderRefusal,urllib.error.HTTPError,RequestTooLarge) as ex:
+                status=ex.status if isinstance(ex,ProviderRefusal) else ex.code if isinstance(ex,urllib.error.HTTPError) else 413
+                if getattr(self,'_reply_started',False) or route==origin and status not in failover.STATUSES:raise
+                if route==origin or first is None:first=ex
+                continue
+            except (OSError,ValueError):
+                if getattr(self,'_reply_started',False) or route==origin:raise
+                continue
+            AFFINITY.set(chat,origin,route,time.time())
+            return route
+        self._switched=None
+        raise first
     def _forward(self,provider,model,body,effort,seen):
         origin,key=api_target(provider,config())
         if not key:raise missing_key(provider)
@@ -1746,7 +1786,9 @@ class Handler(BaseHTTPRequestHandler):
                 if provider!='claude':d=with_external_rules(d)
                 check=GUARD.before(name,actual,d) if provider not in API_PROVIDERS or API_PROVIDERS[provider].cache_guard else None
                 if provider in API_PROVIDERS:
-                    self._forward(provider,actual,d,requested_effort,seen);failure=False;return
+                    route=self._serve(provider,actual,d,requested_effort,seen)
+                    if route!=(provider,actual):name=API_PROVIDERS[route[0]].label;activity['requested_model']=route[1];check=None
+                    failure=False;return
             else:
                 if not path.startswith('/claude'):d=with_external_rules(d)
                 check=GUARD.before(name,d.get('model'),d) if service not in API_PROVIDERS or API_PROVIDERS[service].cache_guard else None
@@ -1754,7 +1796,9 @@ class Handler(BaseHTTPRequestHandler):
                 available=config().get(service+'_models') or api_models(service)
                 if d.get('model') not in available:d['model']=selected_model(service) or available[0]
                 activity['requested_model']=d['model']
-                self._forward(service,d['model'],d,None,seen);failure=False;return
+                route=self._serve(service,d['model'],d,None,seen)
+                if route!=(service,d['model']):name=API_PROVIDERS[route[0]].label;activity['requested_model']=route[1];check=None
+                failure=False;return
             meter={'input':0,'output':0,'measured':False}
             if all_route:
                 provider,actual=all_route
@@ -1826,6 +1870,8 @@ if __name__=='__main__':
     elif sys.argv[1]=='provider-remove' and len(sys.argv)==3:print(json.dumps(remove_custom_provider(sys.argv[2])))
     elif sys.argv[1]=='free-only' and len(sys.argv)==4 and sys.argv[3] in ('on','off'):print(json.dumps(set_free_only(sys.argv[2],sys.argv[3]=='on')))
     elif sys.argv[1]=='confirm-unfunded' and len(sys.argv)==5 and sys.argv[4] in ('on','off'):print(json.dumps(confirm_unfunded(sys.argv[2],sys.argv[3],sys.argv[4]=='on')))
+    elif sys.argv[1]=='failover':print(json.dumps(failover_settings(config())))
+    elif sys.argv[1]=='set-failover':print(json.dumps(set_failover(json.load(sys.stdin))))
     elif sys.argv[1]=='provider-account-add' and len(sys.argv)==3:print(json.dumps(add_provider_account(sys.argv[2],json.load(sys.stdin))))
     elif sys.argv[1] in ('provider-account-select','provider-account-remove') and len(sys.argv)==4:print(json.dumps((select_provider_account if sys.argv[1]=='provider-account-select' else remove_provider_account)(sys.argv[2],sys.argv[3])))
     elif sys.argv[1]=='active-service':print(active_service())

@@ -1,0 +1,153 @@
+import json
+import unittest
+import urllib.error
+from unittest.mock import patch
+
+import isolated_home
+import failover
+import router as r
+from test_provider_requests import KEY, ProviderRequestTests, STREAM
+
+LIMIT = (429, {'error': {'message': 'first'}}, {'Retry-After': '30'})
+
+
+class AffinityTests(unittest.TestCase):
+    def test_expires_and_is_bounded(self):
+        affinity = failover.Affinity()
+        affinity.set('chat', ('a', 'm'), ('b', 'n'), 0)
+        self.assertEqual(affinity.get('chat', ('a', 'm'), 3599), ('b', 'n'))
+        self.assertEqual(affinity.get('chat', ('a', 'm'), 3599 + 3599), ('b', 'n'))
+        self.assertIsNone(affinity.get('chat', ('a', 'm'), 3599 * 2 + 3602))
+        for index in range(300):
+            affinity.set(str(index), ('a', 'm'), ('b', 'n'), 10000)
+        self.assertIsNone(affinity.get('0', ('a', 'm'), 10000))
+        self.assertEqual(affinity.get('299', ('a', 'm'), 10000), ('b', 'n'))
+
+    def test_candidates(self):
+        chain = [['b', 'x'], ['a', 'm'], ['b', 'x'], ['c', 'y']]
+        self.assertEqual(failover.candidates(chain, ('a', 'm')), [('b', 'x'), ('c', 'y')])
+
+
+class FailoverTests(ProviderRequestTests):
+    def setUp(self):
+        super().setUp()
+        patcher = patch.object(r, 'AFFINITY', failover.Affinity())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def chain(self, *routes, enabled=True):
+        r.set_failover({'enabled': enabled, 'chain': [list(x) for x in routes]})
+
+    def paths(self):
+        return [x[0].split('/')[1:3] for x in self.requests]
+
+    def test_off_by_default(self):
+        self.assertEqual(r.failover_settings(r.config()), {'enabled': False, 'chain': []})
+        self.chain(('nvidia', 'n'), enabled=False)
+        self.answers = [LIMIT]
+        self.assertEqual((self.send()[0], len(self.requests)), (429, 1))
+
+    def test_429_and_503_before_the_answer_switch(self):
+        self.chain(('nvidia', 'n'))
+        for status in (429, 503):
+            r.ledger().forget('vaaya')
+            self.answers = [(status, {'error': {'message': 'x'}})]
+            code, data = self.send(messages=[{'role': 'user', 'content': str(status)}])
+            self.assertEqual((code, json.loads(data)['model']), (200, 'real'))
+            self.assertEqual(self.headers['X-Router-Provider'], 'nvidia')
+        event = r.config()['activity'][0]
+        self.assertEqual((event['service'], event['requested_model'], event['error']), ('NVIDIA NIM', 'n', False))
+
+    def test_other_errors_do_not_switch(self):
+        self.chain(('nvidia', 'n'))
+        for status in (400, 401, 403, 404, 500, 502):
+            self.answers = [(status, {'error': {'message': 'x'}})]
+            self.assertEqual(self.send()[0], status)
+        self.assertEqual(len(self.requests), 6)
+        with patch.object(r, 'api_open', side_effect=TimeoutError()) as opened:
+            self.assertEqual(self.send()[0], 502)
+        self.assertEqual(opened.call_count, 1)
+
+    def test_no_switch_after_the_first_byte(self):
+        self.chain(('nvidia', 'n'))
+        self.answers = [(200, STREAM[:60], {'Content-Type': 'text/event-stream'})]
+        self.send(stream=True)
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(r.config()['activity'][0]['error'])
+
+    def test_keys_stay_with_their_service(self):
+        self.chain(('nvidia', 'n'))
+        self.answers = [LIMIT]
+        with patch.object(r, 'api_target', side_effect=lambda p, c: (r.api_origin(p, c), 'key-' + p)):
+            self.send()
+        self.assertEqual([x[1]['Authorization'] for x in self.requests], ['Bearer key-vaaya', 'Bearer key-nvidia'])
+
+    def test_free_origin_never_falls_back_to_paid(self):
+        zero = {'prompt': '0', 'completion': '0'}
+        self.catalog['/api/llm/v1/models'] = {'data': [{'id': 'm', 'pricing': zero}]}
+        self.catalog['/api/v1/models'] = {'data': [{'id': 'free', 'pricing': zero}, {'id': 'paid', 'pricing': {'prompt': '1', 'completion': '1'}}]}
+        r.update_config(lambda c: c.update(free_only={'nvidia': False}))
+        self.chain(('kimi', 'k'), ('nvidia', 'n'), ('openrouter', 'paid'), ('openrouter', 'free'))
+        self.answers = [LIMIT]
+        self.assertEqual(self.send()[0], 200)
+        self.assertEqual([x[2]['model'] for x in self.requests], ['m', 'free'])
+
+    def test_chat_stays_with_the_new_provider(self):
+        self.chain(('nvidia', 'n'))
+        self.answers = [LIMIT]
+        first = [{'role': 'user', 'content': 'hi'}]
+        self.send(messages=first)
+        r.ledger().forget('vaaya')
+        self.send(messages=first + [{'role': 'assistant', 'content': 'a'}, {'role': 'user', 'content': 'b'}])
+        self.assertEqual(self.requests[-1][2]['model'], 'n')
+        self.send(messages=[{'role': 'user', 'content': 'new chat'}])
+        self.assertEqual(self.requests[-1][2]['model'], 'm')
+
+    def test_cooldown_switches_without_a_call(self):
+        self.chain(('nvidia', 'n'))
+        self.answers = [LIMIT]
+        self.send()
+        self.send(messages=[{'role': 'user', 'content': 'other chat'}])
+        self.assertEqual([x[2]['model'] for x in self.requests], ['m', 'n', 'n'])
+
+    def test_all_exhausted_returns_the_first_429(self):
+        self.chain(('nvidia', 'n'), ('tokenrouter', 't'))
+        self.answers = [LIMIT, (429, {'error': {'message': 'second'}}), (401, {'error': {'message': 'third'}})]
+        status, data = self.send()
+        self.assertEqual((status, json.loads(data)['error']['message'], self.headers['Retry-After']), (429, 'first', '30'))
+        self.assertEqual(len(self.requests), 3)
+
+    def test_hidden_and_missing_services_are_skipped(self):
+        r.update_config(lambda c: c.update(visibility={'hidden_providers': ['tokenrouter'], 'hidden_models': ['nvidia:n']}))
+        self.chain(('nvidia', 'n'), ('tokenrouter', 't'), ('kimi', 'k'), ('munito', 'x'))
+        self.answers = [LIMIT]
+        with patch.object(r, 'has_key', side_effect=lambda provider='': provider != 'kimi'):
+            self.assertEqual(self.send()[0], 200)
+        self.assertEqual([x[2]['model'] for x in self.requests], ['m', 'x'])
+
+    def test_too_large_fallback_is_skipped(self):
+        self.chain(('vaaya', 'm'), ('openrouter', 'o'))
+        self.answers = [LIMIT]
+        status, _ = self.send('nvidia', messages=[{'role': 'user', 'content': 'x' * 600000}])
+        self.assertEqual((status, self.requests[-1][2]['model']), (200, 'o'))
+
+    def test_effort_is_dropped_if_unknown(self):
+        self.chain(('nvidia', 'other'))
+        self.answers = [LIMIT]
+        self.send('munito', 'deepseek-ai/deepseek-v4.1-flash-1214', router_effort='max')
+        self.assertNotIn('reasoning_effort', self.requests[-1][2])
+
+    def test_deepseek_can_use_failover(self):
+        self.chain(('nvidia', 'n'))
+        self.answers = [LIMIT]
+        self.assertEqual(self.send('kimi')[0], 200)
+
+    def test_invalid_settings_are_rejected(self):
+        for value in ({}, {'enabled': 1, 'chain': []}, {'enabled': True, 'chain': [['claude', 'x']]}, {'enabled': True, 'chain': [['kimi']]},
+                      {'enabled': True, 'chain': [['kimi', 'a b']]}, {'enabled': True, 'chain': [['kimi', f'm{i}'] for i in range(11)]}):
+            with self.assertRaises(ValueError):
+                r.set_failover(value)
+
+
+if __name__ == '__main__':
+    unittest.main()
