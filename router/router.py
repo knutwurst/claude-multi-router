@@ -1696,6 +1696,7 @@ def client_left(connection):
     except (OSError,ValueError):return True
 def provider_request(provider,model,body,effort,origin,key,free=True,spec=None):
     spec=spec or API_PROVIDERS[provider];upstream=dict(body,model=model);_drop_billing_header(upstream)
+    if upstream.get('tools'):upstream['tools']=tool_changes.portable_patterns(upstream['tools'])
     headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'}
     if spec.keychain:
         if spec.affinity_header:headers[spec.affinity_header]=chat_key(upstream)

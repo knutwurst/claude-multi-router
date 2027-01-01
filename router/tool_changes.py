@@ -1,5 +1,16 @@
 """Claude Code changes tools and reasoning effort inside the chat. Other services only know the plain request fields."""
 
+import re
+
+
+def portable_patterns(value):
+    """Writes the NUL escape in JSON Schema patterns as \\x00. GLM rejects tools whose patterns contain \\0."""
+    if isinstance(value, list):
+        return [portable_patterns(x) for x in value]
+    if not isinstance(value, dict):
+        return value
+    return {k: re.sub(r'(?<!\\)((?:\\\\)*)\\0(?!\d)', r'\1\\x00', v) if k == 'pattern' and isinstance(v, str) else portable_patterns(v) for k, v in value.items()}
+
 
 def _name(tool):
     if not isinstance(tool, dict):

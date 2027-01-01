@@ -170,6 +170,15 @@ class EffortTests(ProviderRequestTests):
             'openrouter/free': ['low', 'medium', 'high']})
         self.assertEqual(r.model_reasoning_efforts('kilo', 'd'), ['low', 'high', 'max'])
 
+    def test_nul_patterns_are_rewritten_for_both_adapters(self):
+        cases = {r'^[^\0]*$': r'^[^\x00]*$', r'\\0': r'\\0', r'\\\0': r'\\\x00', r'\01': r'\01', r'^\d{0,3}$': r'^\d{0,3}$'}
+        schema = lambda values: {'type': 'object', 'properties': {str(i): {'type': 'array', 'items': {'type': 'string', 'pattern': x}} for i, x in enumerate(values)}}
+        tools = [{'name': 'Artifact', 'input_schema': schema(cases)}]
+        for provider in ('vaaya', 'nvidia'):
+            self.assertEqual(self.send(provider, tools=tools)[0], 200)
+            sent = self.requests[-1][2]['tools'][0]
+            self.assertEqual(sent['function']['parameters'] if provider == 'nvidia' else sent['input_schema'], schema(cases.values()))
+
     def test_selected_level_reaches_both_adapters(self):
         r.update_config(lambda c: c.update(vaaya_efforts={'m': ['off', 'on', 'low']}, nvidia_efforts={'m': ['off', 'on', 'low']}))
         for level, thinking, config, chat in (('off', 'disabled', None, 'none'), ('on', 'adaptive', None, None), ('low', 'adaptive', {'effort': 'low'}, 'low')):
