@@ -611,12 +611,7 @@ def set_key(provider='deepseek'):
     if API_PROVIDERS[provider].keychain:
         c=config();account=provider_account(provider,c)
         if account is None:add_provider_account(provider,{'title':'Default','key':key});return
-        updated=dict(account,origin=api_origin(provider,c));credentials.save(_key_name(provider,updated),key)
-        def replace(c):
-            rows=c['provider_accounts'][provider];rows['items']=[updated if x['id']==updated['id'] else x for x in rows['items']]
-        update_config(replace)
-        if updated!=account:credentials.delete(_key_name(provider,account))
-        return
+        set_account_key(provider,account['id'],{'key':key});return
     def save(c):
         origin,_=api_target(provider,c)
         keys=c.setdefault(provider+'_endpoint_keys',{})
@@ -643,6 +638,22 @@ def add_provider_account(provider,data):
         rows['items'].append(account);rows['selected']=account['id']
     update_config(change)
     return {'id':account['id']}
+def set_account_key(provider,account,data):
+    _keychain_provider(provider);key=data.get('key') if isinstance(data,dict) else None
+    if not isinstance(key,str) or not key.strip():raise ValueError('Enter the API key.')
+    c=config();rows=(c.get('provider_accounts') or {}).get(provider) or {}
+    old=next((x for x in rows.get('items',[]) if x['id']==account),None)
+    if old is None:raise ValueError('Unknown account.')
+    updated=dict(old,origin=api_origin(provider,c));credentials.save(_key_name(provider,updated),key.strip())
+    def change(c):
+        rows=c['provider_accounts'][provider];rows['items']=[updated if x['id']==account else x for x in rows['items']]
+        # The new key can belong to an account with a balance, so the user has to confirm again.
+        trusted=(c.get('unfunded') or {}).get(provider)
+        if trusted:c['unfunded'][provider]=[x for x in trusted if x!=account]
+    update_config(change)
+    if updated!=old:credentials.delete(_key_name(provider,old))
+    ledger().forget(provider+'/'+account)
+    return {'id':account}
 def select_provider_account(provider,account):
     _keychain_provider(provider)
     def change(c):
@@ -1997,6 +2008,7 @@ if __name__=='__main__':
     elif sys.argv[1]=='failover':print(json.dumps(failover_settings(config())))
     elif sys.argv[1]=='set-failover':print(json.dumps(set_failover(json.load(sys.stdin))))
     elif sys.argv[1]=='provider-account-add' and len(sys.argv)==3:print(json.dumps(add_provider_account(sys.argv[2],json.load(sys.stdin))))
+    elif sys.argv[1]=='provider-account-key' and len(sys.argv)==4:print(json.dumps(set_account_key(sys.argv[2],sys.argv[3],json.load(sys.stdin))))
     elif sys.argv[1] in ('provider-account-select','provider-account-remove') and len(sys.argv)==4:print(json.dumps((select_provider_account if sys.argv[1]=='provider-account-select' else remove_provider_account)(sys.argv[2],sys.argv[3])))
     elif sys.argv[1]=='active-service':print(active_service())
     elif sys.argv[1]=='health-status':

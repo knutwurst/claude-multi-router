@@ -103,6 +103,27 @@ final class BadgeButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// Small gear next to the card title.
+final class GearButton: NSButton {
+    let card: String
+    init(card: String, service: String, origin: NSPoint, target: AnyObject, action: Selector) {
+        self.card = card
+        super.init(frame: NSRect(origin: origin, size: NSSize(width: 16, height: 16)))
+        self.target = target
+        self.action = action
+        isBordered = false
+        title = ""
+        let label = "Edit \(service) settings"
+        image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: label)?.withSymbolConfiguration(.init(pointSize: 10, weight: .regular))
+        imagePosition = .imageOnly
+        contentTintColor = .tertiaryLabelColor
+        toolTip = label
+        setAccessibilityLabel(label)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// A hidden card in the editor.
 final class HiddenCardTile: Surface {
     static let height: CGFloat = 46

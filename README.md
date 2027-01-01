@@ -123,7 +123,7 @@ I tested both plugin cases with the Claude Code CLI and local test servers. I ha
 
 ## API Providers
 
-Open Settings > **API Providers**, pick a service and choose **Add key**. The Router stores these keys in the macOS Keychain. You can save several accounts for a service, for example two subscriptions, and select the one to use. The Router stays with that account unless you turn on **Switch accounts at a limit**.
+Open Settings > **API Providers**, pick a service and choose **Add key**. The Router stores these keys in the macOS Keychain. **Change key** replaces the saved key of the account in use. You can save several accounts for a service, for example two subscriptions, and select the one to use. The Router stays with that account unless you turn on **Switch accounts at a limit**.
 
 **Add provider** connects any other service with an OpenAI-compatible or Anthropic-compatible HTTPS API. Enter its address and choose whether you allow paid requests. The Router loads the model list from the service. Enter model IDs yourself if the service has no list.
 
@@ -192,7 +192,7 @@ Many free models read text only. The `/router` menu marks models with "reads ima
 
 The app shows a card for each service you can use: Claude and Codex after sign-in, DeepSeek, Kimi and the other API services with an API key, Ollama and Codex with Pool once you install them. Click the pencil at the top to edit the cards: the red minus hides a card, the green plus shows a hidden one. Click **Done** when you finish. A card you turn on stays visible without a login or key. **Show available services only** returns to the automatic choice.
 
-Drag a card to move it, or right-click it and choose **Move back**, **Move forward** or **Hide**. Hiding a card changes the dashboard only. Use **Select models** in the settings to turn off a service.
+Drag a card to move it, or right-click it and choose **Move back**, **Move forward** or **Hide**. The small gear next to the title and **Edit settings** in the same menu open the settings of that service. Hiding a card changes the dashboard only. Use **Select models** in the settings to turn off a service.
 
 Drag the left or right edge of the popup or window to change its width. The cards arrange themselves in one, two, three or more columns, and the app remembers your choice.
 

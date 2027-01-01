@@ -99,6 +99,26 @@ class AccountTests(StateTests):
         self.assertEqual(list(self.keys.values()), ['k2'])
         self.assertEqual(r.config()['provider_accounts']['vaaya']['items'][0]['title'], 'Default')
 
+    def test_change_key_of_one_account(self):
+        first = self.add('One', 'k1', 'vaaya')
+        second = self.add('Two', 'k2', 'vaaya')
+        r.update_config(lambda c: c.setdefault('unfunded', {}).update(vaaya=[first, second]))
+        with patch.object(r, 'ledger') as ledger:
+            r.set_account_key('vaaya', first, {'key': ' k3 '})
+        self.assertEqual(sorted(self.keys.values()), ['k2', 'k3'])
+        rows = r.config()['provider_accounts']['vaaya']
+        self.assertEqual(([x['title'] for x in rows['items']], rows['selected']), (['One', 'Two'], second))
+        # The new key can belong to another account with other limits and a balance.
+        self.assertEqual(r.config()['unfunded']['vaaya'], [second])
+        ledger.return_value.forget.assert_called_once_with('vaaya/' + first)
+
+    def test_change_key_rejects_bad_input(self):
+        account = self.add('One', 'k1', 'vaaya')
+        for name, data in ((account, {'key': ' '}), (account, []), ('missing', {'key': 'k2'})):
+            with self.subTest(name=name, data=data), self.assertRaises(ValueError):
+                r.set_account_key('vaaya', name, data)
+        self.assertEqual(list(self.keys.values()), ['k1'])
+
     def test_removing_a_custom_provider_deletes_its_keys(self):
         name = r.save_custom_provider({'label': 'Lab', 'base_url': 'https://lab.example/v1', 'adapter': 'anthropic'})['id']
         self.add('One', KEY, name)

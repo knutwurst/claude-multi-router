@@ -402,6 +402,14 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
     /// Also works while the paths load, because the About page does not need them.
     func showAbout() { select(categories.count - 1) }
 
+    /// Opens the page that belongs to a card of the dashboard.
+    func show(card: String) {
+        let own = ["claude": "Claude Code", "codex": "Codex", "pool": "Codex Pool", "ollama": "Ollama", "deepseek": "DeepSeek", "kimi": "Kimi"]
+        if own[card] == nil { apis.select(card) }
+        show("")
+        if let index = categories.firstIndex(of: own[card] ?? "API Providers") { select(index) }
+    }
+
     private func select(_ index: Int) {
         capture(); page = index
         window?.title = categories[index]

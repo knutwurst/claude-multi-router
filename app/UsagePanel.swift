@@ -79,6 +79,7 @@ final class UsageOverview: NSView {
 
     var onAccountAction: ((AccountAction) -> Void)?
     var onKeyAction: ((String, String) -> Void)?
+    var onSettings: ((String) -> Void)?
     var onCardsChange: ((Data) -> Void)?
     var onOllamaAction: ((String) -> Void)?
     var onPluginInstall: (() -> Void)?
@@ -316,6 +317,8 @@ final class UsageOverview: NSView {
         let visible = cards.filter(\.visible).map(\.id)
         let menu = NSMenu()
         guard let index = visible.firstIndex(of: info.id) else { return menu }
+        menu.addItem(item("Edit settings") { [weak self] in self?.onSettings?(info.id) })
+        menu.addItem(.separator())
         func move(_ offset: Int) -> () -> Void {
             { [weak self] in
                 var order = visible
@@ -329,6 +332,8 @@ final class UsageOverview: NSView {
         menu.addItem(item("Hide \(info.service)") { [weak self] in self?.setVisible(info, false) })
         return menu
     }
+
+    @objc private func openSettings(_ sender: GearButton) { onSettings?(sender.card) }
 
     private func sinceText(_ value: String) -> String {
         let parser = DateFormatter()
@@ -384,8 +389,10 @@ final class UsageOverview: NSView {
         let width = content.bounds.width
         content.addSubview(IconTile(symbol: info.symbol, tint: info.tint, label: name))
         let title = Design.label(name, size: 14, weight: .semibold)
-        title.frame = NSRect(x: 35, y: 4, width: width - 35, height: 18)
+        let room = width - 35 - 16 - (info.kind == "api" && !info.ready ? 90 : 0)
+        title.frame = NSRect(x: 35, y: 4, width: min(ceil(title.fittingSize.width), room), height: 18)
         content.addSubview(title)
+        content.addSubview(GearButton(card: info.id, service: name, origin: NSPoint(x: title.frame.maxX, y: 5), target: self, action: #selector(openSettings(_:))))
         figures(row, width: width, in: content)
         cacheLine(row, y: 78, width: width, in: content)
         switch info.kind {

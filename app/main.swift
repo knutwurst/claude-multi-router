@@ -227,6 +227,10 @@ final class RouterApp: NSObject, NSApplicationDelegate {
 
         usageView.onAccountAction = { [weak self] in self?.changeAccount($0) }
         usageView.onKeyAction = { [weak self] in self?.keyAction($0, label: $1) }
+        usageView.onSettings = { [weak self] card in
+            self?.settingsAction(nil)
+            self?.providerSettings.show(card: card)
+        }
         usageView.onCardsChange = { [weak self] in self?.saveCards($0) }
         usageView.onOllamaAction = { [weak self] in self?.ollamaCardAction($0) }
         usageView.onPluginInstall = { [weak self] in self?.installPlugin() }

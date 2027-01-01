@@ -53,6 +53,9 @@ final class APIProviders: NSObject {
     private var services: [Provider] { all.filter(\.keychain) }
     private var current: Provider? { services.first { $0.id == selected } ?? services.first }
 
+    /// Selects the provider shown on the page. It may be called before the list is loaded.
+    func select(_ id: String) { selected = id }
+
     func load() {
         command?(["providers"], nil) { [weak self] result in
             guard let self else { return }
@@ -144,6 +147,9 @@ final class APIProviders: NSObject {
         let account = provider.accounts.items.first { $0.id == provider.accounts.selected }
         list.append(.init(title: "Account", detail: account.map { "In use: \($0.title). Limits count for each account." } ?? "No API key saved. Keys are stored in the macOS Keychain.",
                           button: account?.title ?? "Add key", menu: { [weak self] in self?.accountMenu(provider) ?? [] }) {})
+        if let account {
+            list.append(.init(title: "API key", detail: "Replaces the saved key of \(account.title).", button: "Change key") { [weak self] in self?.changeKey(provider, account) })
+        }
         if provider.custom {
             list.append(.init(title: "Custom provider", detail: provider.adapter == "openai_chat" ? "OpenAI-compatible API" : "Anthropic-compatible API", button: "Change", menu: { [weak self] in
                 [MenuAction("Edit") { self?.editProvider(provider) }, MenuAction("Remove") { self?.removeProvider(provider) }]
@@ -184,6 +190,18 @@ final class APIProviders: NSObject {
             let value = ["title": title.stringValue, "key": key.stringValue]
             key.stringValue = ""
             self?.run(["provider-account-add", provider.id], value, done: "Key saved.")
+        }
+    }
+
+    private func changeKey(_ provider: Provider, _ account: Account) {
+        let key = NSSecureTextField()
+        key.placeholderString = "API key"
+        key.setAccessibilityLabel("New \(provider.label) API key")
+        form("Change the \(provider.label) key of \(account.title)", detail: "The new key replaces the old one in the macOS Keychain. The Router starts new limit counts for it. The old key stays valid until you delete it at \(provider.label).",
+             rows: [("New key", key)], action: "Save key") { [weak self] in
+            let value = ["key": key.stringValue]
+            key.stringValue = ""
+            self?.run(["provider-account-key", provider.id, account.id], value, done: "Key changed.")
         }
     }
 
