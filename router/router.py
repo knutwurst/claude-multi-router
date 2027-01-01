@@ -7,6 +7,7 @@ from sessions import CATALOGS,CODEX_CONFIG,CODEX_INSTRUCTIONS,REPAIR,SESSIONS,Ba
 from cache_guard import CacheGuard,CacheIgnored
 import credentials
 import free_only
+import limits as rate_limits
 import ollama
 import openai_chat
 from api_providers import API_PROVIDERS
@@ -304,16 +305,20 @@ def reset_usage():
 def usage_data():
     c=config()
     activity=c.get('activity',[])
+    services=_usage_services(c);free={spec.label:provider for provider,spec in API_PROVIDERS.items() if spec.keychain and has_key(provider)}
+    for row in services:
+        if row['name'] in free:row.update(_free_status(free[row['name']],c))
     providers={provider:accounts(provider,c) for provider in ACCOUNT_PROVIDERS}
     known={provider:{'selected':x['selected'],'items':[{'id':i['id'],'title':_account_title(i)} for i in x['items']]} for provider,x in providers.items()}
     pool=c.get('pool_limits')
     pool_data=None
     if isinstance(pool,dict) and _finite_number(pool.get('checked')) and time.time()-pool['checked']<=3600 and type(pool.get('workers')) is int and pool['workers']>=0 and isinstance(pool.get('windows'),list):
         pool_data={'checked':pool['checked'],'workers':pool['workers'],'groups':_pool_groups(pool)}
-    return {'cards':cards(c),'accounts':known,'since':c.get('usage_since') or datetime.date.today().isoformat(),'services':_usage_services(c),'activity':activity if isinstance(activity,list) else [],'pool_limits':pool_data,'pool_installed':pool_installed()}
+    return {'cards':cards(c),'accounts':known,'since':c.get('usage_since') or datetime.date.today().isoformat(),'services':services,'activity':activity if isinstance(activity,list) else [],'pool_limits':pool_data,'pool_installed':pool_installed()}
 def refresh_usage():
     errors=[]
     for provider,spec in API_PROVIDERS.items():
+        if spec.live_limits and has_key(provider):refresh_live_limits(provider)
         if not spec.balance_path:continue
         try:_refresh_balance(provider,spec)
         except (OSError,ValueError,AttributeError) as ex:errors.append(f'Could not load the {spec.label} balance: {ex}')
@@ -447,8 +452,12 @@ def api_models(provider='deepseek'):
         if api_origin(provider,c)!=origin:raise ValueError(spec.label+' address changed. Refresh the model list again.')
         if c.get(provider+'_model') not in ids:c[provider+'_model']=spec.default_model if spec.default_model in ids else ids[0] if ids else ''
         c[provider+'_models']=ids
-        if spec.keychain:c[provider+'_free']={'checked':time.time(),'models':free}
+        if spec.keychain:
+            c[provider+'_free']={'checked':time.time(),'models':free}
+            sizes={x['id']:x.get('context_length') or x.get('context_window') for x in rows if isinstance(x,dict) and x.get('id') in ids}
+            c[provider+'_context']={k:v for k,v in sizes.items() if type(v) is int and v>0}
     update_config(save)
+    refresh_live_limits(provider)
     if blocked:raise ValueError('Free Only is on. '+blocked)
     return ids
 def free_only_on(provider,c):return API_PROVIDERS[provider].keychain and (c.get('free_only') or {}).get(provider) is not False
@@ -487,6 +496,29 @@ def confirm_unfunded(provider,account,on):
         rows=c.setdefault('unfunded',{});rows[provider]=[x for x in rows.get(provider,[]) if x!=account]+([account] if on else [])
     update_config(change);_reload_models(provider)
     return {'unfunded':bool(on)}
+def ledger():return rate_limits.Ledger(safe(STATE/'limits.json'))
+def model_context(provider,model):
+    return API_PROVIDERS[provider].contexts.get(model) or (config().get(provider+'_context') or {}).get(model,0)
+def refresh_live_limits(provider):
+    spec=API_PROVIDERS[provider]
+    if not spec.live_limits:return
+    path,parse=spec.live_limits
+    try:
+        origin,key=api_target(provider,config())
+        if not key or origin!=spec.endpoint:return
+        with api_open(provider,origin,urllib.request.Request(origin+path,headers={'Authorization':'Bearer '+key}),timeout=15) as res:found=parse(json.loads(res.read()))
+        now=time.time();midnight=rate_limits._day(now,'UTC')[1]
+        for model,rows in found.items():
+            if any(type(x['limit']) not in (int,float) or x.get('used') is not None and type(x['used']) not in (int,float) for x in rows):continue
+            ledger().report(provider,model,[dict(x,resetAt=midnight) for x in rows],now)
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):pass
+def _free_status(provider,c):
+    spec=API_PROVIDERS[provider];now=time.time()
+    last=next((x.get('requested_model') for x in c.get('activity',[]) if isinstance(x,dict) and x.get('service')==spec.label),None) if isinstance(c.get('activity'),list) else None
+    model=last or c.get(provider+'_model') or spec.default_model
+    return {'free_limits':ledger().snapshot(provider,model,spec.limits,now),'cooldown_until':ledger().cooldown(provider,model,now),
+        'request_cap':spec.request_tokens,'request_cap_kb':spec.request_bytes//1024,'context':spec.contexts.get(model) or (c.get(provider+'_context') or {}).get(model,0),
+        'limit_model':model,'free_only':free_only_on(provider,c),'note':spec.note}
 def choose_model(provider,model):
     if not model or model not in api_models(provider):raise ValueError(f'Unknown {API_PROVIDERS[provider].label} model: {model}')
     update_config(lambda c:c.update({provider+'_model':model}))
@@ -618,6 +650,7 @@ def remove_custom_provider(name):
             c['all_models']=[x for x in c.get('all_models',[]) if x not in gone]
             c['all_labels']={k:v for k,v in c.get('all_labels',{}).items() if k not in gone}
     update_config(change)
+    ledger().forget(name)
     for account in accounts:credentials.delete(_key_name(name,account))
     return {'removed':name}
 def list_providers():
@@ -1515,6 +1548,8 @@ def events(msg):
     yield 'message_stop',{}
 def _drop_billing_header(d):
     if isinstance(d.get('system'),list):d['system']=[x for x in d['system'] if not (isinstance(x,dict) and str(x.get('text','')).startswith('x-anthropic-billing-header'))]
+def wait_text(seconds):
+    return f'{seconds} seconds' if seconds<120 else f'{math.ceil(seconds/60)} minutes' if seconds<7200 else f'{math.ceil(seconds/3600)} hours'
 def chat_key(d):
     user=d.get('metadata').get('user_id') if isinstance(d.get('metadata'),dict) else None
     return digest([user,strip((d.get('messages') or [None])[0])])
@@ -1607,8 +1642,9 @@ class _UsageTap:
 class Handler(BaseHTTPRequestHandler):
     running=0;running_lock=threading.Lock()
     def log_message(self,*a):pass
-    def reply(self,status,data,mime='application/json'):
+    def reply(self,status,data,mime='application/json',headers=None):
         self.send_response(status);self.send_header('Content-Type',mime)
+        for name,value in (headers or {}).items():self.send_header(name,value)
         self._reply_started=True
         self.end_headers()
         if hasattr(data,'read1'):
@@ -1627,24 +1663,37 @@ class Handler(BaseHTTPRequestHandler):
             try:free_only.strip_paid_options(body)
             except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
         req=provider_request(provider,model,body,effort,origin,key)
+        if spec.keychain:
+            now=time.time();end=ledger().cooldown(provider,model,now)
+            if end:
+                wait=max(1,math.ceil(end-now))
+                raise ProviderRefusal(429,error_body(json.dumps({'error':{'message':f'{spec.label} refused {model} because of a limit. Try again in {wait_text(wait)}.'}}),429),{'Retry-After':str(wait)})
+            ledger().start(provider,model,now)
         try:res=api_open(provider,origin,req,timeout=240)
         except urllib.error.HTTPError as ex:
             if not spec.keychain:raise
-            status=ex.code if ex.code>=400 else 502
-            raise ProviderRefusal(status,error_body(ex.read(),status,(key,)),dict(ex.headers or {})) from None
+            status=ex.code if ex.code>=400 else 502;data=ex.read();headers={}
+            if status in (429,503):
+                now=time.time();end=ledger().refused(provider,model,status,dict(ex.headers or {}),data,spec.limits,now)
+                headers={'Retry-After':str(max(1,math.ceil(end-now)))}
+            raise ProviderRefusal(status,error_body(data,status,(key,)),headers) from None
         with res:
             mime=res.headers.get('Content-Type','application/json');chat=spec.adapter=='openai_chat'
             if 'event-stream' in mime:
                 tap=_UsageTap(openai_chat.ChatStream(res,model) if chat else res)
                 try:self.reply(200,tap,mime)
-                finally:seen.append(tap.usage)
+                finally:
+                    seen.append(tap.usage)
+                    if spec.keychain:ledger().finish(provider,model,tap.usage,dict(res.headers),time.time())
                 if tap.stream_error or not tap.message_stopped:raise ConnectionError(spec.label+' stream ended before message_stop')
             else:
                 data=res.read()
                 if chat:
                     try:data=json.dumps(openai_chat.from_chat(json.loads(data),model)).encode()
                     except ValueError as ex:raise ValueError(str(ex).replace(key,'[hidden]')) from None
-                seen.append(_body_usage(data));self.reply(200,data,mime)
+                seen.append(_body_usage(data))
+                if spec.keychain:ledger().finish(provider,model,seen[-1],dict(res.headers),time.time())
+                self.reply(200,data,mime)
     def do_GET(self):
         started=time.monotonic();activity={}
         if not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+self.server.token):return self.reply(401,{})
@@ -1727,7 +1776,7 @@ class Handler(BaseHTTPRequestHandler):
             elif isinstance(ex,RequestTooLarge):
                 self.reply(413,dict(type='error',error=dict(type='request_too_large',message=str(ex))))
             elif isinstance(ex,ProviderRefusal):
-                self.reply(ex.status,ex.body)
+                self.reply(ex.status,ex.body,**({'headers':ex.headers} if ex.headers else {}))
             elif isinstance(ex,urllib.error.HTTPError):
                 self.reply(ex.code,ex.read())
             else:

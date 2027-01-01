@@ -1,6 +1,8 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from limits import Limit
+
 
 EFFORT_ORDER = ('low', 'medium', 'high', 'xhigh', 'max')
 
@@ -56,6 +58,9 @@ class ApiProvider:
     price_fields: tuple = ('prompt', 'completion')
     free_flag: str = ''
     affinity_header: str = ''
+    limits: tuple = ()
+    live_limits: tuple = ()
+    contexts: dict = field(default_factory=dict)
     request_bytes: int = 0
     request_tokens: int = 0
     max_output: int = 0
@@ -77,6 +82,20 @@ class ApiProvider:
             if current in EFFORT_ORDER and current not in allowed:
                 higher = [x for x in EFFORT_ORDER[EFFORT_ORDER.index(current):] if x in allowed]
                 body['output_config'] = dict(body['output_config'], effort=higher[0] if higher else allowed[-1])
+
+
+def _openrouter_limits(data):
+    row = data['data']['free_model_daily_requests']
+    return {'*': [{'kind': 'requests', 'window': 'day', 'limit': row['limit'], 'used': row['used']}]}
+
+
+def _orcarouter_limits(data):
+    result = {}
+    for model in data['data']['models']:
+        tier = next((x for x in model.get('tiers') or [] if x.get('min_paid_usd') == 0), None)
+        if tier:
+            result[model['free_alias']] = [{'kind': 'requests', 'window': 'minute', 'limit': tier['rpm']}, {'kind': 'requests', 'window': 'day', 'limit': tier['rpd']}]
+    return result
 
 
 def _free(label, endpoint, base, default_model, symbol, color, **values):
@@ -107,19 +126,26 @@ BUILT_IN = {
     'orcarouter': _free(
         'OrcaRouter', 'https://api.orcarouter.ai', '/v1', 'deepseek/deepseek-v4.1-flash-1214-free', 'water.waves', 'cyan',
         adapter='openai_chat', replay_reasoning=True, free_proof='price', price_fields=('request',),
-        affinity_header='X-OrcaRouter-Session-Id'),
+        affinity_header='X-OrcaRouter-Session-Id',
+        limits=(Limit('requests', 50, 'day'), Limit('requests', 10, 'minute')),
+        live_limits=('/api/free-package/public', _orcarouter_limits)),
     'openrouter': _free(
         'OpenRouter', 'https://openrouter.ai', '/api/v1', 'openrouter/free', 'arrow.triangle.branch', 'purple',
         free_proof='price', affinity_header='x-session-id',
+        limits=(Limit('requests', 50, 'day', shared=True), Limit('requests', 20, 'minute', shared=True)),
+        live_limits=('/api/v1/key', _openrouter_limits),
         note='The free router can pick a different model for each chat.'),
     'munito': _free(
         'Munito AI', 'https://api.eu.munito.ai', '/inference/v1', 'deepseek-ai/deepseek-v4.1-flash-1214', 'bolt.fill', 'indigo',
         free_proof='account', affinity_header='x-session-affinity', request_tokens=256000, strict_effort=True,
+        limits=(Limit('tokens', 1000000, 'day'), Limit('output_tokens', 2000, 'minute'), Limit('input_tokens', 250000, 'minute'), Limit('requests', 2.5, 'minute')),
+        contexts={'deepseek-ai/deepseek-v4.1-flash-1214': 1048576},
         efforts={'deepseek-ai/deepseek-v4.1-flash-1214': ('off', 'low', 'high', 'max')},
         note='The same model costs money on a funded account. Free requests have a limit of 256,000 tokens.'),
     'vaaya': _free(
         'Vaaya', 'https://vaaya.ai', '/api/llm/v1', 'deepseek/deepseek-v4.1-flash:free', 'wind', 'red',
         free_proof='price', request_bytes=524288, max_output=8192,
+        limits=(Limit('tokens', 200000, 'day', 'Asia/Kolkata', True), Limit('requests', 30, 'minute', shared=True)),
         note='Keep "Keep going on credit" off in your Vaaya account. The Router cannot check it.'),
     'kilo': _free(
         'Kilo AI Gateway', 'https://ai-gateway.kilo.ai', '/api/v1', 'kilo-auto/free', 'scalemass.fill', 'yellow',
