@@ -130,7 +130,7 @@ final class APIProviders: NSObject {
             })
         }
         if provider.accounts.items.count > 1 {
-            list.append(.init(title: "Switch accounts at a limit", detail: provider.free_only ? "Works only for paid use. Turn off Free Only to use it." : "Continues a paid chat with your next account when the service reports a limit (HTTP 429). Free models stay on the selected account.",
+            list.append(.init(title: "Switch accounts at a limit", detail: "Continues with your next account when the service reports a limit (HTTP 429). Many services do not allow several free accounts.",
                               checked: { [weak self] in self?.current?.account_switch ?? false }) { [weak self] in
                 let on = !provider.account_switch
                 self?.run(["account-switch", provider.id, on ? "on" : "off"], done: on ? "Account switch is on." : "Account switch is off.")

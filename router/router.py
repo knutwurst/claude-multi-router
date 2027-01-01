@@ -414,12 +414,11 @@ def set_account_switch(provider,on):
 def with_account(provider,account,c):
     accounts=c['provider_accounts']
     return dict(c,provider_accounts=dict(accounts,**{provider:dict(accounts[provider],selected=account)}))
-def account_configs(provider,model,c,strict=False):
+def account_configs(provider,c):
     selected=provider_account(provider,c)
-    if strict or not selected or not account_switch_on(provider,c) or free_use(provider,model,c):return [c]
+    if not selected or not account_switch_on(provider,c):return [c]
     origin=api_origin(provider,c)
-    others=[with_account(provider,x['id'],c) for x in c['provider_accounts'][provider]['items'] if x['id']!=selected['id'] and x['origin']==origin]
-    return [c,*(x for x in others if not free_use(provider,model,x))]
+    return [c,*(with_account(provider,x['id'],c) for x in c['provider_accounts'][provider]['items'] if x['id']!=selected['id'] and x['origin']==origin)]
 def _key_name(provider,account):return ':'.join((provider,account['id'],account['origin']))
 def api_target(provider,c):
     spec=API_PROVIDERS[provider];origin=api_origin(provider,c)
@@ -491,7 +490,7 @@ def fallback_allowed(origin,route):
     if not has_key(provider) or not _is_visible(visibility(c),provider,model):return False
     if free_only_on(origin[0],c) and not free_only_on(provider,c):return False
     if not API_PROVIDERS[provider].keychain:return True
-    return any(not ledger().cooldown(limit_scope(provider,x),limit_key(provider,model,x),time.time()) for x in account_configs(provider,model,c,free_only_on(origin[0],c)))
+    return any(not ledger().cooldown(limit_scope(provider,x),limit_key(provider,model,x),time.time()) for x in account_configs(provider,c))
 def free_only_on(provider,c):return API_PROVIDERS[provider].keychain and (c.get('free_only') or {}).get(provider) is not False
 def free_service_reason(provider,c):
     spec=API_PROVIDERS[provider];account=provider_account(provider,c)
@@ -1738,7 +1737,7 @@ class Handler(BaseHTTPRequestHandler):
         self._switched=None
         raise first
     def _forward(self,provider,model,body,effort,seen,strict=False):
-        c=config();self._account=None;options=account_configs(provider,model,c,strict)
+        c=config();self._account=None;options=account_configs(provider,c)
         if len(options)==1:return self._send(provider,model,body,effort,seen,strict,c)
         chat=(chat_key(body),'account');origin=(limit_scope(provider,c),model);sticky=AFFINITY.get(chat,origin,time.time())
         options.sort(key=lambda x:(limit_scope(provider,x),model)!=sticky);first=None

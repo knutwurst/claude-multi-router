@@ -1,4 +1,5 @@
 import json
+import time
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -195,11 +196,25 @@ class AccountSwitchTests(ProviderRequestTests):
         self.assertNotIn('X-Router-Account', self.headers)
         self.assertEqual(r.config()['provider_accounts']['vaaya']['selected'], 'a')
 
-    def test_free_use_never_switches(self):
-        self.answers = [LIMIT]
-        self.assertEqual((self.send('vaaya', 'm')[0], self.used()), (429, ['a']))
+    def test_free_use_switches_too(self):
         r.update_config(lambda c: c.update(free_only={}))
-        self.assertEqual((self.send('vaaya', 'm')[0], self.used()), (429, ['a']))
+        self.answers = [LIMIT]
+        self.assertEqual((self.send('vaaya', 'm')[0], self.used()), (200, ['a', 'b']))
+        self.assertEqual((self.send('vaaya', 'paid')[0], self.used()), (403, ['a', 'b']))
+
+    def test_free_only_checks_each_account(self):
+        items = [{'id': x, 'title': x, 'origin': r.API_PROVIDERS['munito'].endpoint} for x in 'abc']
+        r.update_config(lambda c: c.update(free_only={}, provider_accounts={'munito': {'selected': 'a', 'items': items}}, unfunded={'munito': ['a', 'c']}))
+        r.set_account_switch('munito', True)
+        self.answers = [LIMIT]
+        self.assertEqual((self.send('munito')[0], self.used()), (200, ['a', 'c']))
+
+    def test_free_fallback_uses_its_next_account(self):
+        r.update_config(lambda c: c.update(free_only={}, openrouter_free={'checked': time.time(), 'models': ['o']}))
+        r.set_failover({'enabled': True, 'chain': [['vaaya', 'm']]})
+        self.answers = [LIMIT, LIMIT]
+        self.assertEqual(self.send('openrouter', 'o')[0], 200)
+        self.assertEqual(self.used()[1:], ['a', 'b'])
 
     def test_other_errors_stay_on_the_selected_account(self):
         for status in (400, 401, 403, 500, 503):

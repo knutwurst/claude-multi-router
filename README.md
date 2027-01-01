@@ -156,7 +156,9 @@ The cards show what the service reports. If it reports nothing, they show the do
 
 After a service refuses a request because of a limit, the Router pauses that model for the account in use until the reset time. Select another account to continue at once. Each account has its own counts. Two keys of the same account still share the limit at the service.
 
-**Switch accounts at a limit** appears once a service has two accounts. It is off by default. If you turn it on, the Router continues a paid chat with the next account after HTTP 429 and keeps the chat there. New chats start with the selected account. The next account may bill the whole chat as new input once, because it can lack the cache. Free models and services with Free Only do not switch.
+**Switch accounts at a limit** appears once a service has two accounts. It is off by default. If you turn it on, the Router continues the chat with the next account after HTTP 429 and keeps the chat there. New chats start with the selected account. The next account may bill the whole chat as new input once, because it can lack the cache. Free Only checks each account and skips one without proof. With Free Only off, a switch can move a chat from a free account to a paid one.
+
+The switch also works with free accounts. Check the terms first. On 2027-01-01, [OpenRouter](https://openrouter.ai/terms), [Vaaya](https://vaaya.ai/terms) and [TokenRouter](https://www.tokenrouter.com/docs/terms-of-use/) prohibited extra accounts to get around limits, [Kilo](https://kilo.ai/terms) allowed one account per person or company, and [Munito](https://legal.munito.ai/terms) prohibited bypassing usage limits. A service can block your accounts.
 
 ### Failover
 
