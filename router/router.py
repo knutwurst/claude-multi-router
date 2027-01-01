@@ -654,6 +654,18 @@ def set_account_key(provider,account,data):
     if updated!=old:credentials.delete(_key_name(provider,old))
     ledger().forget(provider+'/'+account)
     return {'id':account}
+def mask_key(key):
+    # Shows enough to recognise a key and never more than half of it.
+    return key[:8]+'…'+key[-4:] if len(key)>=24 else '…'+key[-4:] if len(key)>=12 else '…'
+def key_hints():
+    c=config();found=[]
+    for provider,spec in API_PROVIDERS.items():
+        rows=((c.get('provider_accounts') or {}).get(provider) or {}).get('items',[]) if spec.keychain else [{'id':''}]
+        for row in rows:
+            try:key=credentials.load(_key_name(provider,row)) if spec.keychain else api_target(provider,c)[1]
+            except ValueError:key=''
+            if key:found.append((provider,row['id'],key))
+    return [dict(provider=provider,account=account,hint=mask_key(key),also=sorted({API_PROVIDERS[x].label for x,_,other in found if other==key and x!=provider})) for provider,account,key in found]
 def select_provider_account(provider,account):
     _keychain_provider(provider)
     def change(c):
@@ -2034,6 +2046,7 @@ if __name__=='__main__':
     elif sys.argv[1]=='failover':print(json.dumps(failover_settings(config())))
     elif sys.argv[1]=='set-failover':print(json.dumps(set_failover(json.load(sys.stdin))))
     elif sys.argv[1]=='provider-account-add' and len(sys.argv)==3:print(json.dumps(add_provider_account(sys.argv[2],json.load(sys.stdin))))
+    elif sys.argv[1]=='key-hints':print(json.dumps(key_hints()))
     elif sys.argv[1]=='provider-enabled' and len(sys.argv)==4 and sys.argv[3] in ('on','off'):print(json.dumps(set_provider_enabled(sys.argv[2],sys.argv[3]=='on')))
     elif sys.argv[1]=='provider-key-remove' and len(sys.argv)==3:print(json.dumps(remove_key(sys.argv[2])))
     elif sys.argv[1]=='provider-account-key' and len(sys.argv)==4:print(json.dumps(set_account_key(sys.argv[2],sys.argv[3],json.load(sys.stdin))))

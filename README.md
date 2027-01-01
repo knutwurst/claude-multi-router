@@ -123,7 +123,7 @@ I tested both plugin cases with the Claude Code CLI and local test servers. I ha
 
 ## API Providers
 
-Open Settings > **API Providers**, pick a service and choose **Add key**. The Router stores these keys in the macOS Keychain. **Change key** replaces the saved key of the account in use, and **Remove account** deletes the account and its key from your Mac. Turn off **Use ...** at the top of a service to hide its models and its card while the key stays saved. The DeepSeek and Kimi pages have the same switch and a **Remove key** button. You can save several accounts for a service, for example two subscriptions, and select the one to use. The Router stays with that account unless you turn on **Switch accounts at a limit**.
+Open Settings > **API Providers**, pick a service and choose **Add key**. The Router stores these keys in the macOS Keychain. **Change key** replaces the saved key of the account in use, and the same row shows the start and the end of the key as it is stored. It warns you if another service has the same key. **Remove account** deletes the account and its key from your Mac. Turn off **Use ...** at the top of a service to hide its models and its card while the key stays saved. The DeepSeek and Kimi pages have the same switch and a **Remove key** button. You can save several accounts for a service, for example two subscriptions, and select the one to use. The Router stays with that account unless you turn on **Switch accounts at a limit**.
 
 **Add provider** connects any other service with an OpenAI-compatible or Anthropic-compatible HTTPS API. Enter its address and choose whether you allow paid requests. The Router loads the model list from the service. Enter model IDs yourself if the service has no list.
 

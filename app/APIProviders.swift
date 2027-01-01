@@ -40,6 +40,7 @@ final class APIProviders: NSObject {
         let models: [String]
         let available_models: [String]
     }
+    struct KeyHint: Decodable { let provider: String; let account: String; let hint: String; let also: [String] }
     struct Failover: Decodable { let enabled: Bool; let chain: [[String]] }
 
     var command: Command?
@@ -52,6 +53,7 @@ final class APIProviders: NSObject {
     private var failover = Failover(enabled: false, chain: [])
     private var selected = ""
     private var busy = false
+    private var hints: [KeyHint] = []
 
     private var services: [Provider] { all.filter(\.keychain) }
     private var current: Provider? { services.first { $0.id == selected } ?? services.first }
@@ -60,6 +62,7 @@ final class APIProviders: NSObject {
     func select(_ id: String) { selected = id }
 
     func load() {
+        hints = []
         command?(["providers"], nil) { [weak self] result in
             guard let self else { return }
             switch result {
@@ -71,8 +74,19 @@ final class APIProviders: NSObject {
             self.command?(["failover"], nil) { [weak self] result in
                 if case .success(let raw) = result, let value = try? JSONDecoder().decode(Failover.self, from: Data(raw.utf8)) { self?.failover = value }
                 self?.onChange?()
+                self?.command?(["key-hints"], nil) { [weak self] result in
+                    guard case .success(let raw) = result, let value = try? JSONDecoder().decode([KeyHint].self, from: Data(raw.utf8)) else { return }
+                    self?.hints = value
+                    self?.onChange?()
+                }
             }
         }
+    }
+
+    /// The shortened key as it is stored now, so the user can compare it with the original.
+    private func savedKey(_ provider: String, _ account: String = "") -> String {
+        guard let row = hints.first(where: { $0.provider == provider && $0.account == account }) else { return "" }
+        return "Saved: \(row.hint)" + (row.also.isEmpty ? "" : "\nWarning: the same key is saved for \(row.also.joined(separator: ", ")).") + "\n"
     }
 
     private static func reason(_ error: Error) -> String {
@@ -152,7 +166,7 @@ final class APIProviders: NSObject {
         list.append(.init(title: "Account", detail: account.map { "In use: \($0.title). Limits count for each account." } ?? "No API key saved. Keys are stored in the macOS Keychain.",
                           button: account?.title ?? "Add key", menu: { [weak self] in self?.accountMenu(provider) ?? [] }) {})
         if let account {
-            list.append(.init(title: "API key", detail: "Replaces the saved key of \(account.title).", button: "Change key") { [weak self] in self?.changeKey(provider, account) })
+            list.append(.init(title: "API key", detail: savedKey(provider.id, account.id) + "Replaces the saved key of \(account.title).", button: "Change key") { [weak self] in self?.changeKey(provider, account) })
             list.append(.init(title: "Remove account", detail: "Deletes \(account.title) and its key from this Mac.", button: "Remove") { [weak self] in self?.removeAccount(provider, account) })
         }
         if provider.custom {
@@ -177,7 +191,7 @@ final class APIProviders: NSObject {
     func ownPageActions(_ id: String) -> [ProviderSettings.Action] {
         guard let provider = all.first(where: { $0.id == id }) else { return [] }
         guard provider.has_key else { return [enabledAction(provider)] }
-        return [enabledAction(provider), .init(title: "Remove key", detail: "Deletes all saved \(provider.label) keys from this Mac.", button: "Remove") { [weak self] in
+        return [enabledAction(provider), .init(title: "Remove key", detail: savedKey(provider.id) + "Deletes all saved \(provider.label) keys from this Mac.", button: "Remove") { [weak self] in
             Design.confirm("Remove the \(provider.label) keys?", detail: "This deletes the keys for all \(provider.label) addresses from this Mac. They stay valid at \(provider.label).", action: "Remove", destructive: true, in: self?.window?()) {
                 if $0 { self?.run(["provider-key-remove", provider.id], done: "Key removed.") }
             }

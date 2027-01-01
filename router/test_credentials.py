@@ -84,6 +84,16 @@ class AccountTests(StateTests):
         self.assertNotIn('munito_models', c)
         self.assertFalse(next(x for x in r.cards(c) if x['id'] == 'munito')['visible'])
 
+    def test_hints_show_part_of_the_saved_key_and_duplicates(self):
+        long = 'sk-test-' + 'x' * 30 + 'abcd'
+        first = self.add('One', long)
+        second = self.add('Two', 'short', 'vaaya')
+        third = self.add('Three', long, 'kilo')
+        r.update_config(lambda c: c.update(deepseek_key='sk-123456789'))
+        rows = {(x['provider'], x['account']): (x['hint'], x['also']) for x in r.key_hints()}
+        self.assertEqual(rows, {('munito', first): ('sk-test-…abcd', [r.API_PROVIDERS['kilo'].label]), ('kilo', third): ('sk-test-…abcd', [r.API_PROVIDERS['munito'].label]),
+            ('vaaya', second): ('…', []), ('deepseek', ''): ('…6789', [])})
+
     def test_keys_are_not_in_the_state(self):
         self.add('One', KEY)
         self.assertNotIn(KEY, r.CONFIG.read_text())
