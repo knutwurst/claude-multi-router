@@ -54,6 +54,7 @@ class ApiProvider:
     messages_path: str = '/anthropic/v1/messages'
     free_proof: str = None
     price_fields: tuple = ('prompt', 'completion')
+    free_flag: str = ''
     affinity_header: str = ''
     request_bytes: int = 0
     request_tokens: int = 0
@@ -112,7 +113,7 @@ BUILT_IN = {
         free_proof='price', affinity_header='x-session-id',
         note='The free router can pick a different model for each chat.'),
     'munito': _free(
-        'Munito AI', 'https://api.eu.munito.ai', '/inference/v1', 'deepseek-ai/deepseek-v4.1-flash-1214', 'bolt.fill', 'yellow',
+        'Munito AI', 'https://api.eu.munito.ai', '/inference/v1', 'deepseek-ai/deepseek-v4.1-flash-1214', 'bolt.fill', 'indigo',
         free_proof='account', affinity_header='x-session-affinity', request_tokens=256000, strict_effort=True,
         efforts={'deepseek-ai/deepseek-v4.1-flash-1214': ('off', 'low', 'high', 'max')},
         note='The same model costs money on a funded account. Free requests have a limit of 256,000 tokens.'),
@@ -120,6 +121,10 @@ BUILT_IN = {
         'Vaaya', 'https://vaaya.ai', '/api/llm/v1', 'deepseek/deepseek-v4.1-flash:free', 'wind', 'red',
         free_proof='price', request_bytes=524288, max_output=8192,
         note='Keep "Keep going on credit" off in your Vaaya account. The Router cannot check it.'),
+    'kilo': _free(
+        'Kilo AI Gateway', 'https://ai-gateway.kilo.ai', '/api/v1', 'kilo-auto/free', 'scalemass.fill', 'yellow',
+        free_proof='price', free_flag='isFree', affinity_header='X-KiloCode-TaskId',
+        note='Providers of free models can store your prompts and train on them. Do not send confidential data.'),
     'tokenrouter': _free(
         'TokenRouter', 'https://api.tokenrouter.com', '/v1', 'deepseek/deepseek-v4.1-flash-1214-free', 'point.3.connected.trianglepath.dotted', 'brown',
         note='No published proof that this model is free.'),

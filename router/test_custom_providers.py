@@ -18,13 +18,14 @@ class CustomProviderTests(StateTests):
 
     def test_presets_build_the_documented_urls(self):
         urls = {name: API_PROVIDERS[name].endpoint + API_PROVIDERS[name].messages_path
-                for name in ('nvidia', 'orcarouter', 'openrouter', 'munito', 'vaaya', 'tokenrouter')}
+                for name in ('nvidia', 'orcarouter', 'openrouter', 'munito', 'vaaya', 'kilo', 'tokenrouter')}
         self.assertEqual(urls, {
             'nvidia': 'https://integrate.api.nvidia.com/v1/chat/completions',
             'orcarouter': 'https://api.orcarouter.ai/v1/chat/completions',
             'openrouter': 'https://openrouter.ai/api/v1/messages',
             'munito': 'https://api.eu.munito.ai/inference/v1/messages',
             'vaaya': 'https://vaaya.ai/api/llm/v1/messages',
+            'kilo': 'https://ai-gateway.kilo.ai/api/v1/messages',
             'tokenrouter': 'https://api.tokenrouter.com/v1/messages'})
         self.assertEqual(API_PROVIDERS['kimi'].messages_path, '/anthropic/v1/messages')
 
@@ -81,6 +82,7 @@ class CustomProviderTests(StateTests):
 
     def test_manual_models_work_without_discovery(self):
         name = self.save()
+        r.update_config(lambda c: c.update(free_only={name: False}))
         missing = urllib.error.HTTPError('https://lab.example', 404, 'no', {}, None)
         with patch.object(r, 'api_target', return_value=('https://lab.example', 'k')), patch.object(r, 'api_open', side_effect=missing):
             self.assertEqual(r.api_models(name), ['m-1', 'm-2'])

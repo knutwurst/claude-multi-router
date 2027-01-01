@@ -71,8 +71,14 @@ class ProviderRequestTests(StateTests):
         self.gateway.token = 'token'
         self.key = KEY
         self.origin = f'http://127.0.0.1:{self.upstream.server_address[1]}'
-        for patcher in (patch.object(r, 'GUARD', cache_guard.CacheGuard()),
-                        patch.object(r, 'api_target', side_effect=lambda provider, c: (self.origin, self.key)),
+        send = r.api_open
+
+        def local(provider, origin, request, timeout):
+            request.full_url = request.full_url.replace(origin, self.origin, 1)
+            return send(provider, origin, request, timeout)
+
+        for patcher in (patch.object(r, 'api_open', side_effect=local), patch.object(r, 'GUARD', cache_guard.CacheGuard()),
+                        patch.object(r, 'api_target', side_effect=lambda provider, c: (r.api_origin(provider, c), self.key)),
                         patch.object(r, 'has_key', return_value=True)):
             patcher.start()
             self.addCleanup(patcher.stop)

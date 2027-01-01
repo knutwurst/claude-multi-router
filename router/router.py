@@ -6,6 +6,7 @@ import urllib.request,urllib.error,urllib.parse
 from sessions import CATALOGS,CODEX_CONFIG,CODEX_INSTRUCTIONS,REPAIR,SESSIONS,BadReply,RequestTooLarge,SessionUnavailable,TurnFailed,Thread,ClaudeThread,digest,image_files,parse_object,strip
 from cache_guard import CacheGuard,CacheIgnored
 import credentials
+import free_only
 import ollama
 import openai_chat
 from api_providers import API_PROVIDERS
@@ -127,7 +128,7 @@ def save_provider_paths(changes):
             raise ValueError('Stop the Router-managed Ollama server before changing its paths or address.')
         for provider,spec in API_PROVIDERS.items():
             if updated.get(provider+'_endpoint',spec.endpoint)!=current.get(provider+'_endpoint',spec.endpoint):
-                for key in ('_model','_models'):c.pop(provider+key,None)
+                for key in ('_model','_models','_free'):c.pop(provider+key,None)
         c['settings']['provider_paths']=updated
     update_config(save)
     if 'ollama_endpoint' in validated:sync_plugin_config()
@@ -436,12 +437,56 @@ def api_models(provider='deepseek'):
     rows=data.get('data',[]) if isinstance(data,dict) else []
     ids=list(dict.fromkeys(x['id'] for x in rows if isinstance(x,dict) and isinstance(x.get('id'),str) and x['id'] and x['id'].startswith(spec.model_prefix)))
     if not ids:raise ValueError(spec.label+' returned no model IDs.')
+    blocked='';free=free_only.free_models(spec,[x for x in rows if isinstance(x,dict) and isinstance(x.get('id'),str)])
+    c=config()
+    if free_only_on(provider,c):
+        blocked=free_service_reason(provider,c)
+        ids=[] if blocked else [x for x in ids if x in free] if spec.free_proof=='price' else ids
+        if not ids and not blocked:blocked=f'{spec.label} lists no free models.'
     def save(c):
         if api_origin(provider,c)!=origin:raise ValueError(spec.label+' address changed. Refresh the model list again.')
-        if c.get(provider+'_model') not in ids:c[provider+'_model']=spec.default_model if spec.default_model in ids else ids[0]
+        if c.get(provider+'_model') not in ids:c[provider+'_model']=spec.default_model if spec.default_model in ids else ids[0] if ids else ''
         c[provider+'_models']=ids
+        if spec.keychain:c[provider+'_free']={'checked':time.time(),'models':free}
     update_config(save)
+    if blocked:raise ValueError('Free Only is on. '+blocked)
     return ids
+def free_only_on(provider,c):return API_PROVIDERS[provider].keychain and (c.get('free_only') or {}).get(provider) is not False
+def free_service_reason(provider,c):
+    spec=API_PROVIDERS[provider];account=provider_account(provider,c)
+    trusted=bool(account) and account['id'] in (c.get('unfunded') or {}).get(provider,[])
+    return free_only.service_reason(spec,trusted,api_origin(provider,c)==spec.endpoint)
+def free_block(provider,model):
+    c=config();spec=API_PROVIDERS[provider]
+    if not free_only_on(provider,c):return ''
+    reason=free_service_reason(provider,c)
+    if reason or spec.free_proof!='price':return reason
+    row=c.get(provider+'_free') or {}
+    reason=free_only.model_reason(spec,model,row.get('models',[]),row.get('checked'),time.time())
+    if not row.get('checked') or not 0<=time.time()-row['checked']<=free_only.PRICE_AGE:
+        try:api_models(provider)
+        except ValueError:pass
+        row=config().get(provider+'_free') or {}
+        reason=free_only.model_reason(spec,model,row.get('models',[]),row.get('checked'),time.time())
+    return reason
+def _reload_models(provider):
+    update_config(lambda c:c.pop(provider+'_models',None))
+    if has_key(provider):
+        try:api_models(provider)
+        except ValueError:pass
+def set_free_only(provider,on):
+    _keychain_provider(provider)
+    update_config(lambda c:c.setdefault('free_only',{}).update({provider:bool(on)}))
+    _reload_models(provider)
+    return {'free_only':bool(on)}
+def confirm_unfunded(provider,account,on):
+    _keychain_provider(provider)
+    def change(c):
+        items=((c.get('provider_accounts') or {}).get(provider) or {}).get('items',[])
+        if account not in [x['id'] for x in items]:raise ValueError('Unknown account.')
+        rows=c.setdefault('unfunded',{});rows[provider]=[x for x in rows.get(provider,[]) if x!=account]+([account] if on else [])
+    update_config(change);_reload_models(provider)
+    return {'unfunded':bool(on)}
 def choose_model(provider,model):
     if not model or model not in api_models(provider):raise ValueError(f'Unknown {API_PROVIDERS[provider].label} model: {model}')
     update_config(lambda c:c.update({provider+'_model':model}))
@@ -548,7 +593,7 @@ def save_custom_provider(data):
         old=rows.get(name)
         if old and old['label']!=label and isinstance(c.get('usage'),dict) and old['label'] in c['usage']:c['usage'][label]=c['usage'].pop(old['label'])
         if old and (old['origin'],old['path'])!=(origin,path):
-            for key in ('_model','_models','_prices'):c.pop(name+key,None)
+            for key in ('_model','_models','_free'):c.pop(name+key,None)
         rows[name]=row
     update_config(save)
     return {'id':name}
@@ -578,7 +623,7 @@ def remove_custom_provider(name):
 def list_providers():
     c=config();rows=c.get('custom_providers') or {}
     return [dict(id=name,label=spec.label,adapter=spec.adapter,base_url=spec.endpoint+spec.models_path.removesuffix('/models'),symbol=spec.symbol,note=spec.note,
-        custom=spec.custom,keychain=spec.keychain,accounts={'selected':None,'items':[],**{k:[dict(id=x['id'],title=x['title']) for x in v] if k=='items' else v for k,v in ((c.get('provider_accounts') or {}).get(name) or {}).items()}},models=rows.get(name,{}).get('models',[])) for name,spec in API_PROVIDERS.items()]
+        custom=spec.custom,keychain=spec.keychain,free_only=free_only_on(name,c),free_proof=spec.free_proof,unfunded=(c.get('unfunded') or {}).get(name,[]),free_reason=free_service_reason(name,c) if free_only_on(name,c) else '',accounts={'selected':None,'items':[],**{k:[dict(id=x['id'],title=x['title']) for x in v] if k=='items' else v for k,v in ((c.get('provider_accounts') or {}).get(name) or {}).items()}},models=rows.get(name,{}).get('models',[])) for name,spec in API_PROVIDERS.items()]
 def read(p):
     d=json.loads(safe(p).read_bytes())
     if not isinstance(d,dict):raise ValueError(str(p))
@@ -1575,7 +1620,13 @@ class Handler(BaseHTTPRequestHandler):
     def _forward(self,provider,model,body,effort,seen):
         origin,key=api_target(provider,config())
         if not key:raise missing_key(provider)
-        spec=API_PROVIDERS[provider];req=provider_request(provider,model,body,effort,origin,key)
+        spec=API_PROVIDERS[provider];reason=free_block(provider,model)
+        if reason:raise ProviderRefusal(403,dict(type='error',error=dict(type='permission_error',message='Free Only blocked this request: '+reason)))
+        if free_only_on(provider,config()):
+            body=dict(body)
+            try:free_only.strip_paid_options(body)
+            except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
+        req=provider_request(provider,model,body,effort,origin,key)
         try:res=api_open(provider,origin,req,timeout=240)
         except urllib.error.HTTPError as ex:
             if not spec.keychain:raise
@@ -1724,6 +1775,8 @@ if __name__=='__main__':
     elif sys.argv[1]=='providers':print(json.dumps(list_providers(),ensure_ascii=False))
     elif sys.argv[1]=='provider-save':print(json.dumps(save_custom_provider(json.load(sys.stdin))))
     elif sys.argv[1]=='provider-remove' and len(sys.argv)==3:print(json.dumps(remove_custom_provider(sys.argv[2])))
+    elif sys.argv[1]=='free-only' and len(sys.argv)==4 and sys.argv[3] in ('on','off'):print(json.dumps(set_free_only(sys.argv[2],sys.argv[3]=='on')))
+    elif sys.argv[1]=='confirm-unfunded' and len(sys.argv)==5 and sys.argv[4] in ('on','off'):print(json.dumps(confirm_unfunded(sys.argv[2],sys.argv[3],sys.argv[4]=='on')))
     elif sys.argv[1]=='provider-account-add' and len(sys.argv)==3:print(json.dumps(add_provider_account(sys.argv[2],json.load(sys.stdin))))
     elif sys.argv[1] in ('provider-account-select','provider-account-remove') and len(sys.argv)==4:print(json.dumps((select_provider_account if sys.argv[1]=='provider-account-select' else remove_provider_account)(sys.argv[2],sys.argv[3])))
     elif sys.argv[1]=='active-service':print(active_service())
