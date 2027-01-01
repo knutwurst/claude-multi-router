@@ -155,6 +155,32 @@ class RetryTests(ProviderRequestTests):
         self.assertEqual(len(self.requests), 1)
 
 
+class EffortTests(ProviderRequestTests):
+    def test_levels_come_from_the_model_list(self):
+        option = lambda **x: {'opencode': {'reasoning_options': [x]}}
+        rows = [{'id': 'a', 'reasoning': {'supported_efforts': ['max', 'low', 'minimal', 'none']}}, {'id': 'b', 'reasoning': {'mandatory': False}},
+                {'id': 'c', 'reasoning': {'mandatory': True}}, {'id': 'd', **option(type='effort', values=['low', 'high', 'max'])},
+                {'id': 'e', **option(type='toggle')}, {'id': 'f', 'opencode': {}}, {'id': 'g', 'autoRouting': {'models': ['a', 'd']}},
+                {'id': 'openrouter/free', 'supported_parameters': ['reasoning_effort']}, {'id': 'h', 'reasoning': 'x', 'opencode': {'reasoning_options': 3}}]
+        self.catalog = {'/api/v1/models': {'data': rows}}
+        r.update_config(lambda c: c.update(free_only={'kilo': False}))
+        r.api_models('kilo')
+        self.assertEqual(r.config()['kilo_efforts'], {
+            'a': ['off', 'low', 'max'], 'b': ['off', 'on'], 'd': ['low', 'high', 'max'], 'e': ['off', 'on'], 'g': ['low', 'max'],
+            'openrouter/free': ['low', 'medium', 'high']})
+        self.assertEqual(r.model_reasoning_efforts('kilo', 'd'), ['low', 'high', 'max'])
+
+    def test_selected_level_reaches_both_adapters(self):
+        r.update_config(lambda c: c.update(vaaya_efforts={'m': ['off', 'on', 'low']}, nvidia_efforts={'m': ['off', 'on', 'low']}))
+        for level, thinking, config, chat in (('off', 'disabled', None, 'none'), ('on', 'adaptive', None, None), ('low', 'adaptive', {'effort': 'low'}, 'low')):
+            with self.subTest(level=level):
+                self.assertEqual(self.send(router_effort=level, output_config={'effort': 'medium'})[0], 200)
+                sent = self.requests[-1][2]
+                self.assertEqual((sent['thinking']['type'], sent.get('output_config')), (thinking, config))
+                self.assertEqual(self.send('nvidia', router_effort=level, output_config={'effort': 'medium'})[0], 200)
+                self.assertEqual(self.requests[-1][2].get('reasoning_effort'), chat)
+
+
 class RequestTests(ProviderRequestTests):
     def test_both_adapters_answer_in_anthropic_format(self):
         for provider, path in (('vaaya', '/api/llm/v1/messages'), ('nvidia', '/v1/chat/completions')):

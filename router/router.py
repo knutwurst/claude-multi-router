@@ -12,7 +12,7 @@ import limits as rate_limits
 import ollama
 import openai_chat
 import tool_changes
-from api_providers import API_PROVIDERS,chat_variant
+from api_providers import API_PROVIDERS,chat_variant,listed_efforts
 import provider_paths as paths
 GUARD=CacheGuard()
 AFFINITY=failover.Affinity()
@@ -474,6 +474,7 @@ def api_models(provider='deepseek'):
             c[provider+'_free']={'checked':time.time(),'models':free,'origin':origin}
             sizes={x['id']:x.get('context_length') or x.get('context_window') for x in rows if isinstance(x,dict) and x.get('id') in ids}
             c[provider+'_context']={k:v for k,v in sizes.items() if type(v) is int and v>0}
+            c[provider+'_efforts']={k:v for k,v in listed_efforts(rows).items() if k in ids}
             c[provider+'_vision']={x['id']:'image' in x['architecture']['input_modalities'] for x in rows if isinstance(x,dict) and x.get('id') in ids and isinstance(x.get('architecture'),dict) and isinstance(x['architecture'].get('input_modalities'),list)}
     update_config(save)
     refresh_live_limits(provider)
@@ -709,7 +710,7 @@ def _card_choice(c,card,shown=None):
     if shown is not None:choices[card]=shown
     c['cards']=dict(stored,shown=choices)
 def _forget_models(c,provider):
-    for key in ('_model','_models','_free','_context','_vision'):c.pop(provider+key,None)
+    for key in ('_model','_models','_free','_context','_vision','_efforts'):c.pop(provider+key,None)
     _drop_routes(c,provider);_card_choice(c,provider)
 def set_provider_enabled(provider,on):
     if provider not in API_PROVIDERS:raise ValueError('Unknown API service.')
@@ -1507,7 +1508,7 @@ def codex_reasoning_efforts(model):
         return result
     return []
 def model_reasoning_efforts(provider,model):
-    if provider in API_PROVIDERS:return list(API_PROVIDERS[provider].efforts.get(model,()))
+    if provider in API_PROVIDERS:return list(API_PROVIDERS[provider].efforts.get(model) or (config().get(provider+'_efforts') or {}).get(model,()))
     return codex_reasoning_efforts(model) if provider in ('codex','pool','pool-only') else ['low','medium','high'] if provider=='claude' else []
 def set_hybrid_model(model_id):
     if not isinstance(model_id,str) or model_id not in hybrid_models()['models']:
@@ -1703,7 +1704,8 @@ def provider_request(provider,model,body,effort,origin,key,free=True,spec=None):
     spec.prepare(upstream,model,effort)
     if spec.adapter=='openai_chat':
         level=upstream.get('reasoning_effort') or (upstream.get('output_config') or {}).get('effort')
-        payload=openai_chat.to_chat(upstream,model,level if level in spec.efforts.get(model,()) else None,spec.replay_reasoning)
+        level={'off':'none','on':None}.get(level,level) if level in model_reasoning_efforts(provider,model) else None
+        payload=openai_chat.to_chat(upstream,model,level,spec.replay_reasoning)
     else:payload=upstream;headers['anthropic-version']='2023-06-01'
     payload=json.dumps(payload).encode()
     if free and spec.request_bytes and len(payload)>spec.request_bytes:
@@ -1866,7 +1868,7 @@ class Handler(BaseHTTPRequestHandler):
         def build(spec):
             try:allowed=free_only.filter_provider_tools(body,guarded,spec.adapter,spec.provider_tools)
             except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
-            return provider_request(provider,model,allowed,None if spec.adapter=='openai_chat' and effort=='off' else effort,origin,key,free,spec)
+            return provider_request(provider,model,allowed,effort,origin,key,free,spec)
         route=(provider,origin,model);switchable=spec.keychain and spec.adapter=='anthropic'
         if switchable and route in CHAT_ONLY:spec=chat_variant(spec);switchable=False
         build(spec)

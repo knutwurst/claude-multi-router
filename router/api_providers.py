@@ -23,14 +23,53 @@ def _kimi_balance(data):
 
 def _deepseek_effort(body, effort):
     body['thinking'] = {'type': 'disabled' if effort == 'off' else 'enabled'}
-    if effort == 'off':
+    if effort in ('off', 'on'):
         body.pop('output_config', None)
     else:
         body['output_config'] = {'effort': effort}
 
 
+def _gateway_effort(body, effort):
+    _deepseek_effort(body, effort)
+    if effort != 'off':  # OpenRouter models reject "enabled" without a token budget
+        body['thinking'] = {'type': 'adaptive'}
+
+
 def _chat_effort(body, effort):
     body['reasoning_effort'] = effort
+
+
+def _listed_efforts(row):
+    reasoning, extra = row.get('reasoning'), row.get('opencode')
+    if isinstance(reasoning, dict):  # OpenRouter
+        values = reasoning.get('supported_efforts')
+        if isinstance(values, list):
+            return values
+        return ['none', 'on'] if reasoning.get('mandatory') is False else []
+    options = extra.get('reasoning_options') if isinstance(extra, dict) else None
+    for option in options if isinstance(options, list) else []:  # Kilo
+        if isinstance(option, dict) and option.get('type') == 'effort' and isinstance(option.get('values'), list):
+            return option['values']
+        if isinstance(option, dict) and option.get('type') == 'toggle':
+            return ['none', 'on']
+    return []
+
+
+def listed_efforts(rows):
+    """Reads the reasoning levels of each model from the model list of a service."""
+    rows = {x['id']: x for x in rows if isinstance(x, dict) and isinstance(x.get('id'), str)}
+    found = {}
+    for name, row in rows.items():
+        values = _listed_efforts(row)
+        found[name] = [x for x in ('off', 'on', *EFFORT_ORDER) if x in values or x == 'off' and 'none' in values]
+    for name, row in rows.items():
+        routing = row.get('autoRouting')
+        targets = routing.get('models') if isinstance(routing, dict) else None
+        if not found[name] and isinstance(targets, list) and targets:  # Only levels that each possible model accepts
+            found[name] = [x for x in found.get(targets[0], []) if all(x in found.get(y, []) for y in targets)]
+        elif not found[name] and name == 'openrouter/free' and 'reasoning_effort' in (row.get('supported_parameters') or []):
+            found[name] = ['low', 'medium', 'high']
+    return {k: v for k, v in found.items() if v}
 
 
 def _kimi_effort(body, effort):
@@ -105,7 +144,7 @@ def chat_variant(spec):
 
 def _free(label, endpoint, base, default_model, symbol, color, **values):
     adapter = values.get('adapter', 'anthropic')
-    values.setdefault('set_effort', _deepseek_effort if adapter == 'anthropic' else _chat_effort)
+    values.setdefault('set_effort', _gateway_effort if adapter == 'anthropic' else _chat_effort)
     return ApiProvider(label=label, endpoint=endpoint, models_path=base + '/models',
                        messages_path=base + ('/messages' if adapter == 'anthropic' else '/chat/completions'),
                        balance_path='', balance=None, symbol=symbol, color=color, default_model=default_model,
@@ -132,6 +171,8 @@ BUILT_IN = {
         'OrcaRouter', 'https://api.orcarouter.ai', '/v1', 'deepseek/deepseek-v4.1-flash-1214-free', 'water.waves', 'cyan',
         adapter='openai_chat', replay_reasoning=True, free_proof='price', price_fields=('request',),
         affinity_header='X-OrcaRouter-Session-Id',
+        # The model list names no levels. I measured these on 2027-01-01.
+        efforts={'deepseek/deepseek-v4.1-flash-1214-free': ('off', 'low', 'high', 'max'), 'z-ai/glm-5.3-flash-free': ('low', 'high', 'max')},
         limits=(Limit('requests', 50, 'day'), Limit('requests', 10, 'minute')),
         live_limits=('/api/free-package/public', _orcarouter_limits),
         note='Free requests can hold about 20,000 tokens. A normal Claude Code chat starts above that.'),
@@ -146,7 +187,7 @@ BUILT_IN = {
         free_proof='account', affinity_header='x-session-affinity', request_tokens=256000, strict_effort=True,
         limits=(Limit('tokens', 1000000, 'day'), Limit('output_tokens', 2000, 'minute'), Limit('input_tokens', 250000, 'minute'), Limit('requests', 2.5, 'minute')),
         contexts={'deepseek-ai/deepseek-v4.1-flash-1214': 1048576},
-        efforts={'deepseek-ai/deepseek-v4.1-flash-1214': ('off', 'low', 'high', 'max')},
+        efforts={'deepseek-ai/deepseek-v4.1-flash-1214': ('off', 'low', 'high', 'max')}, set_effort=_deepseek_effort,
         note='The same model costs money on a funded account. Free requests have a limit of 256,000 tokens.'),
     'vaaya': _free(
         'Vaaya', 'https://vaaya.ai', '/api/llm/v1', 'deepseek/deepseek-v4.1-flash:free', 'wind', 'red',
