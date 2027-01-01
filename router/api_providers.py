@@ -133,7 +133,8 @@ BUILT_IN = {
         adapter='openai_chat', replay_reasoning=True, free_proof='price', price_fields=('request',),
         affinity_header='X-OrcaRouter-Session-Id',
         limits=(Limit('requests', 50, 'day'), Limit('requests', 10, 'minute')),
-        live_limits=('/api/free-package/public', _orcarouter_limits)),
+        live_limits=('/api/free-package/public', _orcarouter_limits),
+        note='Free requests can hold about 20,000 tokens. A normal Claude Code chat starts above that.'),
     'openrouter': _free(
         'OpenRouter', 'https://openrouter.ai', '/api/v1', 'openrouter/free', 'arrow.triangle.branch', 'purple',
         free_proof='price', affinity_header='x-session-id',

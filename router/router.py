@@ -11,6 +11,7 @@ import free_only
 import limits as rate_limits
 import ollama
 import openai_chat
+import tool_changes
 from api_providers import API_PROVIDERS,chat_variant
 import provider_paths as paths
 GUARD=CacheGuard()
@@ -1938,7 +1939,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n=int(self.headers.get('Content-Length',0))
             if not 0<n<=32000000:return self.reply(413,{})
-            d=json.loads(self.rfile.read(n))
+            d=tool_changes.flatten(json.loads(self.rfile.read(n)))
             all_route=None
             requested_effort=None
             if path.startswith('/all'):
@@ -1996,7 +1997,8 @@ class Handler(BaseHTTPRequestHandler):
             elif isinstance(ex,urllib.error.HTTPError):
                 self.reply(ex.code,ex.read())
             else:
-                self.reply(502,dict(type='error',error=dict(type='api_error',message=str(ex) if type(ex)==ValueError else type(ex).__name__)))
+                text=str(ex) if type(ex)==ValueError else type(ex).__name__
+                self.reply(502,dict(type='error',error=dict(type='api_error',message=text)),headers={'X-Router-Message':' '.join(text.encode('ascii','ignore').decode().split())[:400]} if type(ex)==ValueError and text else {})
         finally:
             try:
                 if seen:observed=seen[0]

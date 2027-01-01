@@ -147,7 +147,7 @@ I checked these limits on 2027-01-01. Services change them, so follow the links 
 
 | Service | Free limits |
 |---|---|
-| [OrcaRouter](https://docs.orcarouter.ai/routing/free-models) | 50 requests per day and 10 per minute for the default model |
+| [OrcaRouter](https://docs.orcarouter.ai/routing/free-models) | 50 requests per day and 10 per minute for the default model. A single free request can hold about 20,000 tokens (measured), less than a normal Claude Code chat needs |
 | [OpenRouter](https://openrouter.ai/docs/api/reference/limits) | 50 requests per day, or 1,000 after you buy credits, and 20 per minute |
 | [Munito AI](https://docs.munito.ai/rate-limits) | 1,000,000 tokens per day, 250,000 input tokens, 2,000 output tokens and 2.5 requests per minute, 256,000 tokens per request |
 | [Vaaya](https://vaaya.ai/free-llm-api) | 200,000 tokens per day, 30 requests per minute, 512 KB per request, 8,192 output tokens |

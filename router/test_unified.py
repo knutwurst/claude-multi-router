@@ -41,7 +41,7 @@ class UnifiedCatalogTests(unittest.TestCase):
         handler.rfile = io.BytesIO(raw)
         handler.wfile = io.BytesIO()
         handler.replies = []
-        handler.reply = lambda status, data, mime='application/json': handler.replies.append((status, data, mime))
+        handler.reply = lambda status, data, mime='application/json', headers=None: handler.replies.append((status, data, mime, headers))
         return handler
 
     def test_activation_catalog_labels_routes_and_availability(self):
@@ -266,6 +266,7 @@ class UnifiedCatalogTests(unittest.TestCase):
                 handler.do_POST()
                 self.assertEqual(handler.replies[0][0], 502)
                 self.assertIn('Unknown', handler.replies[0][1]['error']['message'])
+                self.assertIn('Unknown', handler.replies[0][3]['X-Router-Message'])
 
     def test_all_models_display_label_matches_override_and_streams(self):
         model = gateway_id('pool', 'abc')
