@@ -8,6 +8,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
         var button = ""
         var checked: (() -> Bool)? = nil
         var needsSavedPaths = false
+        var menu: (() -> [NSMenuItem])? = nil
         let run: () -> Void
     }
     private struct Snapshot: Decodable {
@@ -49,13 +50,16 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
              note: "The Router reads pool.json from the data folder. Start on main must stay off."),
         .api("DeepSeek", id: "deepseek", symbol: "water.waves"),
         .api("Kimi", id: "kimi", symbol: "moon.stars"),
+        Page(title: "API Providers", symbol: "network", note: "Connect services with an OpenAI- or Anthropic-compatible API, free or paid. Prompts, files and tool results of a chat go to the service you choose."),
         Page(title: "Ollama", symbol: "laptopcomputer",
              fields: [.init("ollama_binary", "Executable", .file), .init("ollama_models", "Model folder", .directory), .init("ollama_endpoint", "Local API address", .address)],
              note: "The executable and model folder apply when the Router starts Ollama. Stop managed Ollama before changing these settings."),
-        Page(title: "About", symbol: "info.circle", note: "Use Codex, DeepSeek, Kimi, Ollama and Claude models in Claude Code and Claude Desktop."),
+        Page(title: "About", symbol: "info.circle", note: "Use Codex, DeepSeek, Kimi, Ollama, Claude and other API models in Claude Code and Claude Desktop."),
     ]
     private var categories: [String] { pages.map(\.title) }
     private var window: NSWindow?
+    let apis = APIProviders()
+    private var showsAPIs: Bool { pages[page].title == "API Providers" }
     private let spinner = Design.spinner()
     private let body = NSStackView()
     private let message = Design.label("", size: 12, color: .secondaryLabelColor)
@@ -87,7 +91,14 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
 
     func show(command: @escaping Command, general: [Action], providers: [String: [Action]]) {
         self.command = command; self.general = general; self.providers = providers
+        apis.window = { [weak self] in self?.window }
+        apis.report = { [weak self] in self?.show($0, failed: $1) }
+        apis.onChange = { [weak self] in
+            guard let self, self.showsAPIs, !self.busy else { return }
+            self.render()
+        }
         if window == nil { build() }
+        apis.load()
         if window?.isVisible != true && !busy { load() }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -177,11 +188,21 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
             toggle.state = checked() ? .on : .off
             toggle.setAccessibilityLabel(action.title)
             control = toggle
+        } else if let items = action.menu {
+            let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+            let menu = NSMenu()
+            menu.addItem(NSMenuItem(title: action.button, action: nil, keyEquivalent: ""))
+            items().forEach(menu.addItem)
+            popup.menu = menu
+            popup.setAccessibilityLabel(action.title)
+            control = popup
         } else {
             control = NSButton(title: action.button, target: nil, action: nil)
         }
-        control.target = self
-        control.action = #selector(runAction(_:))
+        if action.menu == nil {
+            control.target = self
+            control.action = #selector(runAction(_:))
+        }
         control.tag = tag
         control.setContentCompressionResistancePriority(.required, for: .horizontal)
         control.setContentHuggingPriority(.required, for: .horizontal)
@@ -220,7 +241,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
         return label
     }
 
-    private var actions: [Action] { page == 0 ? general : providers[pages[page].title, default: []] }
+    private var actions: [Action] { showsAPIs ? apis.actions : page == 0 ? general : providers[pages[page].title, default: []] }
 
     private func renderAbout() {
         let links = NSStackView(views: [About.link("github.com/knutwurst/claude-multi-router", to: About.repository), About.link("License", to: About.license), About.link("Additional terms", to: About.notice), NSView()])
@@ -242,6 +263,9 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
         inputs.removeAll(); automaticButtons.removeAll(); visibleFields.removeAll()
         let poolMissing = pages[page].title == "Codex Pool" && snapshot != nil && (snapshot?.effective["pool_binary"] ?? nil) == nil
         row(detail(poolMissing ? "Codex with Pool needs CodexPool, an extra tool that is not public. All other services work without it." : pages[page].note))
+        if showsAPIs {
+            row(card([apis.header()] + [apis.address.map { detail($0, path: true) }, apis.note.map { detail($0) }].compactMap { $0 }, spacing: 8))
+        }
         if let snapshot {
             for (index, field) in pages[page].fields.enumerated() {
                 let effective = snapshot.effective[field.id].flatMap { $0 } ?? "Not found"

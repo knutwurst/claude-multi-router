@@ -761,6 +761,10 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func settingsAction(_ sender: Any?) {
+        providerSettings.apis.command = { [weak self] arguments, input, completion in
+            self?.runReadOnlyCommand(arguments[0], arguments: Array(arguments.dropFirst()), input: input, completion: completion)
+        }
+        providerSettings.apis.onSaved = { [weak self] in self?.refreshDashboard(nil) }
         providerSettings.show(command: { [weak self] mode, input, completion in
             self?.runReadOnlyCommand(mode, input: input, completion: completion)
         }, general: [
@@ -828,7 +832,7 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         guard !actionInProgress else { setStatus("Working", detail: "Please wait a moment."); return }
         let alert = NSAlert()
         alert.messageText = "Save a \(label) key"
-        alert.informativeText = "The key applies to the API address in use. It is stored in config.json on this Mac. Only your user account can read the file."
+        alert.informativeText = "The key applies to the API address in use. " + (["deepseek", "kimi"].contains(provider) ? "It is stored in config.json on this Mac. Only your user account can read the file." : "It is stored in the macOS Keychain.")
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 350, height: 24))
         alert.accessoryView = field
         field.placeholderString = "API key"

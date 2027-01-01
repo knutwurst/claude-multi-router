@@ -286,7 +286,7 @@ def cards(c):
     for card in settings['order']:
         _,service,kind=known[card];ready=_card_ready(card,c)
         row={'id':card,'service':service,'kind':kind,'ready':ready,'visible':settings['shown'].get(card,ready),'automatic':card not in settings['shown']}
-        if kind=='api':row.update(symbol=API_PROVIDERS[card].symbol,color=API_PROVIDERS[card].color)
+        if kind=='api':row.update(free=API_PROVIDERS[card].keychain,symbol=API_PROVIDERS[card].symbol,color=API_PROVIDERS[card].color)
         rows.append(row)
     return rows
 def set_cards(data):
@@ -527,12 +527,18 @@ def refresh_live_limits(provider):
             if any(type(x['limit']) not in (int,float) or x.get('used') is not None and type(x['used']) not in (int,float) for x in rows):continue
             ledger().report(provider,model,[dict(x,resetAt=midnight) for x in rows],now)
     except (OSError,ValueError,TypeError,KeyError,AttributeError):pass
+def free_use(provider,model,c):
+    if not API_PROVIDERS[provider].keychain:return False
+    if free_only_on(provider,c) or model in (c.get(provider+'_free') or {}).get('models',[]):return True
+    account=provider_account(provider,c)
+    return API_PROVIDERS[provider].free_proof=='account' and bool(account) and account['id'] in (c.get('unfunded') or {}).get(provider,[])
 def _free_status(provider,c):
     spec=API_PROVIDERS[provider];now=time.time()
     last=next((x.get('requested_model') for x in c.get('activity',[]) if isinstance(x,dict) and x.get('service')==spec.label),None) if isinstance(c.get('activity'),list) else None
     model=last or c.get(provider+'_model') or spec.default_model
-    return {'free_limits':ledger().snapshot(provider,model,spec.limits,now),'cooldown_until':ledger().cooldown(provider,model,now),
-        'request_cap':spec.request_tokens,'request_cap_kb':spec.request_bytes//1024,'context':spec.contexts.get(model) or (c.get(provider+'_context') or {}).get(model,0),
+    free=free_use(provider,model,c);rows=ledger().snapshot(provider,model,spec.limits,now)
+    return {'free_limits':rows if free else [x for x in rows if x['source']=='reported' and not any(y.shared and y.label==x['label'] for y in spec.limits)],'free_use':free,'cooldown_until':ledger().cooldown(provider,model,now),
+        'request_cap':spec.request_tokens if free else 0,'request_cap_kb':spec.request_bytes//1024 if free else 0,'context':spec.contexts.get(model) or (c.get(provider+'_context') or {}).get(model,0),
         'limit_model':model,'free_only':free_only_on(provider,c),'note':spec.note}
 def choose_model(provider,model):
     if not model or model not in api_models(provider):raise ValueError(f'Unknown {API_PROVIDERS[provider].label} model: {model}')
@@ -622,11 +628,12 @@ def remove_provider_account(provider,account):
     update_config(change);credentials.delete(_key_name(provider,removed[0]))
     return {'removed':account}
 def save_custom_provider(data):
-    allowed={'id','label','base_url','adapter','models'}
+    allowed={'id','label','base_url','adapter','models','free_only'}
     if not isinstance(data,dict) or data.keys()-allowed:raise ValueError('Invalid provider.')
     label,models,name=data.get('label'),data.get('models') or [],data.get('id')
     label=label.strip() if isinstance(label,str) else ''
     if not 1<=len(label)<=40 or ' · ' in label or not label.isprintable():raise ValueError('Enter a name with 1 to 40 characters.')
+    if type(data.get('free_only',True)) is not bool:raise ValueError('Invalid provider.')
     if data.get('adapter') not in ('anthropic','openai_chat'):raise ValueError('Choose the API type.')
     if not isinstance(models,list) or any(not isinstance(x,str) or not re.fullmatch(MODEL_ID,x) for x in models):raise ValueError('Invalid model ID.')
     origin,path=paths.base_url(data.get('base_url'))
@@ -642,6 +649,7 @@ def save_custom_provider(data):
         if old and (old['origin'],old['path'])!=(origin,path):
             for key in ('_model','_models','_free'):c.pop(name+key,None)
         rows[name]=row
+        if 'free_only' in data:c.setdefault('free_only',{})[name]=data['free_only']
     update_config(save)
     return {'id':name}
 def remove_custom_provider(name):
@@ -671,7 +679,7 @@ def remove_custom_provider(name):
 def list_providers():
     c=config();rows=c.get('custom_providers') or {}
     return [dict(id=name,label=spec.label,adapter=spec.adapter,base_url=spec.endpoint+spec.models_path.removesuffix('/models'),symbol=spec.symbol,note=spec.note,
-        custom=spec.custom,keychain=spec.keychain,free_only=free_only_on(name,c),free_proof=spec.free_proof,unfunded=(c.get('unfunded') or {}).get(name,[]),free_reason=free_service_reason(name,c) if free_only_on(name,c) else '',accounts={'selected':None,'items':[],**{k:[dict(id=x['id'],title=x['title']) for x in v] if k=='items' else v for k,v in ((c.get('provider_accounts') or {}).get(name) or {}).items()}},models=rows.get(name,{}).get('models',[])) for name,spec in API_PROVIDERS.items()]
+        custom=spec.custom,keychain=spec.keychain,free_only=free_only_on(name,c),free_proof=spec.free_proof,unfunded=(c.get('unfunded') or {}).get(name,[]),free_reason=free_service_reason(name,c) if free_only_on(name,c) else '',accounts={'selected':None,'items':[],**{k:[dict(id=x['id'],title=x['title']) for x in v] if k=='items' else v for k,v in ((c.get('provider_accounts') or {}).get(name) or {}).items()}},models=rows.get(name,{}).get('models',[]),available_models=c.get(name+'_models',[]) if has_key(name) else []) for name,spec in API_PROVIDERS.items()]
 def read(p):
     d=json.loads(safe(p).read_bytes())
     if not isinstance(d,dict):raise ValueError(str(p))
@@ -1579,20 +1587,21 @@ def error_body(data,status,hidden=()):
     return dict(type='error',error=dict(type=kind,message=message[:500]))
 class ProviderRefusal(Exception):
     def __init__(self,status,body,headers=None):super().__init__(status);self.status=status;self.body=body;self.headers=headers or {}
-def provider_request(provider,model,body,effort,origin,key):
+def provider_request(provider,model,body,effort,origin,key,free=True):
     spec=API_PROVIDERS[provider];upstream=dict(body,model=model);_drop_billing_header(upstream)
     headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'}
     if spec.keychain:
         if spec.affinity_header:headers[spec.affinity_header]=chat_key(upstream)
         upstream.pop('metadata',None)
+    if free and spec.max_output and type(upstream.get('max_tokens')) is int:upstream['max_tokens']=min(upstream['max_tokens'],spec.max_output)
     spec.prepare(upstream,model,effort)
     if spec.adapter=='openai_chat':
         level=upstream.get('reasoning_effort') or (upstream.get('output_config') or {}).get('effort')
         payload=openai_chat.to_chat(upstream,model,level if level in spec.efforts.get(model,()) else None,spec.replay_reasoning)
     else:payload=upstream;headers['anthropic-version']='2023-06-01'
     payload=json.dumps(payload).encode()
-    if spec.request_bytes and len(payload)>spec.request_bytes:
-        raise RequestTooLarge(f'{spec.label} accepts requests up to {spec.request_bytes//1024} KB. This chat has {len(payload)//1024} KB. Shorten the chat or choose another model.')
+    if free and spec.request_bytes and len(payload)>spec.request_bytes:
+        raise RequestTooLarge(f'{spec.label} accepts free requests up to {spec.request_bytes//1024} KB. This chat has {len(payload)//1024} KB. Shorten the chat or choose another model.')
     return urllib.request.Request(origin+spec.messages_path,payload,headers)
 def _body_usage(data):
     try:
@@ -1702,13 +1711,14 @@ class Handler(BaseHTTPRequestHandler):
             body=dict(body)
             try:free_only.strip_paid_options(body)
             except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
-        req=provider_request(provider,model,body,effort,origin,key)
+        free=free_use(provider,model,config())
+        req=provider_request(provider,model,body,effort,origin,key,free)
         if spec.keychain:
             now=time.time();end=ledger().cooldown(provider,model,now)
             if end:
                 wait=max(1,math.ceil(end-now))
                 raise ProviderRefusal(429,error_body(json.dumps({'error':{'message':f'{spec.label} refused {model} because of a limit. Try again in {wait_text(wait)}.'}}),429),{'Retry-After':str(wait)})
-            ledger().start(provider,model,now)
+            ledger().start(provider,model,now,free)
         try:res=api_open(provider,origin,req,timeout=240)
         except urllib.error.HTTPError as ex:
             if not spec.keychain:raise
@@ -1724,7 +1734,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:self.reply(200,tap,mime)
                 finally:
                     seen.append(tap.usage)
-                    if spec.keychain:ledger().finish(provider,model,tap.usage,dict(res.headers),time.time())
+                    if spec.keychain:ledger().finish(provider,model,tap.usage,dict(res.headers),time.time(),free)
                 if tap.stream_error or not tap.message_stopped:raise ConnectionError(spec.label+' stream ended before message_stop')
             else:
                 data=res.read()
@@ -1732,7 +1742,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:data=json.dumps(openai_chat.from_chat(json.loads(data),model)).encode()
                     except ValueError as ex:raise ValueError(str(ex).replace(key,'[hidden]')) from None
                 seen.append(_body_usage(data))
-                if spec.keychain:ledger().finish(provider,model,seen[-1],dict(res.headers),time.time())
+                if spec.keychain:ledger().finish(provider,model,seen[-1],dict(res.headers),time.time(),free)
                 self.reply(200,data,mime)
     def do_GET(self):
         started=time.monotonic();activity={}

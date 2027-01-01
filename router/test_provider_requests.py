@@ -85,7 +85,7 @@ class ProviderRequestTests(StateTests):
         self.allow()
 
     def allow(self):
-        r.update_config(lambda c: c.update(free_only={name: False for name in API_PROVIDERS}))
+        r.update_config(lambda c: c.update(free_only={name: False for name in API_PROVIDERS}, vaaya_free={'checked': 0, 'models': ['m']}))
 
     def start(self, handler):
         server = Server(('127.0.0.1', 0), handler)
@@ -170,6 +170,15 @@ class RequestTests(ProviderRequestTests):
         self.assertEqual(self.requests[-1][2]['max_tokens'], 8192)
         self.send('vaaya', max_tokens=10)
         self.assertEqual(self.requests[-1][2]['max_tokens'], 10)
+
+    def test_free_caps_do_not_apply_to_paid_models(self):
+        status, _ = self.send('vaaya', 'paid', max_tokens=32000, messages=[{'role': 'user', 'content': 'x' * 524289}])
+        self.assertEqual((status, self.requests[-1][2]['max_tokens']), (200, 32000))
+        service = next(x for x in r.usage_data()['services'] if x['name'] == 'Vaaya')
+        self.assertEqual((service['free_use'], service['free_limits'], service['request_cap_kb']), (False, [], 0))
+        self.send('vaaya', 'm')
+        service = next(x for x in r.usage_data()['services'] if x['name'] == 'Vaaya')
+        self.assertEqual({x['label']: x['used'] for x in service['free_limits']}, {'Tokens per day': 30002, 'Requests per minute': 1})
 
     def test_redirect_is_not_followed(self):
         self.answers = [(302, {}, {'Location': self.origin + '/elsewhere'})]

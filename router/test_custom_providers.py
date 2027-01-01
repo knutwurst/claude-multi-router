@@ -53,6 +53,14 @@ class CustomProviderTests(StateTests):
         self.assertEqual(API_PROVIDERS[name].label, 'Lab 2')
         self.assertEqual(len(r.config()['custom_providers']), 1)
 
+    def test_cost_choice_is_saved(self):
+        name = self.save(free_only=False)
+        self.assertFalse(r.free_only_on(name, r.config()))
+        self.save(id=name, free_only=True)
+        self.assertTrue(r.free_only_on(name, r.config()))
+        with self.assertRaises(ValueError):
+            self.save(free_only='no')
+
     def test_rejects_unsafe_base_urls(self):
         for url in ('http://x.example/v1', 'https://u:p@x.example/v1', 'https://x.example/v1?k=1', 'https://x.example/v1#a',
                     'https://x.example/../v1', 'https://x.example/%2e%2e/v1', 'https://x.example/a b', '', None):

@@ -134,7 +134,7 @@ class GatewayTests(ProviderRequestTests):
         self.assertEqual(self.send('openrouter')[0], 200)
 
     def test_counts_requests_and_tokens(self):
-        r.update_config(lambda c: c.update(munito_model='m'))
+        r.update_config(lambda c: c.update(munito_model='m', munito_free={'checked': 0, 'models': ['m']}))
         self.send('munito')
         service = next(x for x in r.usage_data()['services'] if x['name'] == 'Munito AI')
         rows = {x['label']: x for x in service['free_limits']}
@@ -142,7 +142,7 @@ class GatewayTests(ProviderRequestTests):
         self.assertIsNone(service['cooldown_until'])
 
     def test_cap_and_context_are_separate(self):
-        r.update_config(lambda c: c.update(munito_model='deepseek-ai/deepseek-v4.1-flash-1214'))
+        r.update_config(lambda c: c.update(munito_model='deepseek-ai/deepseek-v4.1-flash-1214', free_only={}))
         service = next(x for x in r.usage_data()['services'] if x['name'] == 'Munito AI')
         self.assertEqual((service['request_cap'], service['context']), (256000, 1048576))
 
@@ -155,7 +155,7 @@ class GatewayTests(ProviderRequestTests):
     def test_live_sources(self):
         self.catalog['/api/v1/key'] = {'data': {'free_model_daily_requests': {'used': 3, 'limit': 1000, 'remaining': 997}}}
         self.catalog['/api/free-package/public'] = {'data': {'models': [{'free_alias': 'x', 'tiers': [{'min_paid_usd': 0, 'rpm': 7, 'rpd': 70}]}]}}
-        r.update_config(lambda c: c.update(openrouter_model='a', orcarouter_model='x'))
+        r.update_config(lambda c: c.update(openrouter_model='a', orcarouter_model='x', free_only={}))
         for provider in ('openrouter', 'orcarouter'):
             r.refresh_live_limits(provider)
         services = {x['name']: {y['label']: y for y in x['free_limits']} for x in r.usage_data()['services'] if x.get('free_limits')}

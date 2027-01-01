@@ -103,22 +103,22 @@ class Ledger:
                 rows[model] = entry
         self._change(apply)
 
-    def _count(self, provider, model, values, now):
+    def _count(self, provider, model, values, now, shared):
         def add(entry):
             entry['events'] = [x for x in entry['events'] if now - 120 < x[0]] + [[now, *values]]
             key = str(int(now // BUCKET * BUCKET))
             entry['buckets'] = {k: v for k, v in entry['buckets'].items() if int(k) > now - KEEP}
             entry['buckets'][key] = [x + y for x, y in zip(entry['buckets'].get(key, [0, 0, 0]), values)]
-        self._update(provider, (model, '*'), add)
+        self._update(provider, (model, '*') if shared else (model,), add)
 
-    def start(self, provider, model, now):
-        self._count(provider, model, [1, 0, 0], now)
+    def start(self, provider, model, now, shared=True):
+        self._count(provider, model, [1, 0, 0], now, shared)
 
-    def finish(self, provider, model, usage, headers, now):
+    def finish(self, provider, model, usage, headers, now, shared=True):
         usage = usage if isinstance(usage, dict) else {}
         values = [usage[x] if type(usage.get(x)) is int else 0 for x in ('input', 'output')]
         if any(values):
-            self._count(provider, model, [0, *values], now)
+            self._count(provider, model, [0, *values], now, shared)
         headers = {k.lower(): v for k, v in (headers or {}).items()}
         rows = []
         for name, kind in (('requests', 'requests'), ('input-tokens', 'input_tokens'), ('output-tokens', 'output_tokens')):

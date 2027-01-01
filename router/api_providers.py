@@ -73,8 +73,6 @@ class ApiProvider:
 
     def prepare(self, body, model, effort=None):
         allowed = self.efforts.get(model, ())
-        if self.max_output and type(body.get('max_tokens')) is int:
-            body['max_tokens'] = min(body['max_tokens'], self.max_output)
         if effort is not None:
             self.set_effort(body, effort)
         elif self.strict_effort and allowed and isinstance(body.get('output_config'), dict):

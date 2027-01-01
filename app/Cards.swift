@@ -7,6 +7,7 @@ struct CardInfo {
     let ready: Bool
     let visible: Bool
     let automatic: Bool
+    let free: Bool
     let symbol: String
     let tint: NSColor
 
@@ -15,7 +16,8 @@ struct CardInfo {
         "pool": ("person.2.fill", .systemTeal), "ollama": ("laptopcomputer", .systemGreen)
     ]
     private static let colors: [String: NSColor] = [
-        "blue": .systemBlue, "pink": .systemPink, "purple": .systemPurple, "red": .systemRed, "yellow": .systemYellow, "brown": .systemBrown
+        "blue": .systemBlue, "pink": .systemPink, "purple": .systemPurple, "red": .systemRed, "yellow": .systemYellow, "brown": .systemBrown,
+        "mint": .systemMint, "cyan": .systemCyan, "indigo": .systemIndigo, "gray": .systemGray
     ]
 
     init?(_ row: [String: Any]) {
@@ -26,6 +28,7 @@ struct CardInfo {
         ready = row["ready"] as? Bool == true
         visible = row["visible"] as? Bool == true
         automatic = row["automatic"] as? Bool != false
+        free = row["free"] as? Bool == true
         let style = Self.builtIn[id]
         symbol = style?.0 ?? row["symbol"] as? String ?? "circle.grid.2x2"
         tint = style?.1 ?? Self.colors[row["color"] as? String ?? ""] ?? .secondaryLabelColor

@@ -348,14 +348,58 @@ final class UsageOverview: NSView {
         case "local": ollamaLines(info, in: content)
         default:
             if !info.ready { keyButton(info, in: content) }
+            if info.free { freeLines(info, row, in: content); break }
             line("Balance", info.ready ? clean(row["quota"] as? String) ?? "No data yet" : "No API key saved", color: info.ready ? .labelColor : .secondaryLabelColor, y: 104, in: content)
             line("Limits", "None, prepaid", color: .secondaryLabelColor, y: 124, in: content)
         }
         let names = info.kind == "pool" ? poolServices : [activityService(for: name)]
         let events = activity.filter { names.contains($0["service"] as? String ?? "") }
         lastRequest(events, kind: info.kind, in: content)
-        if !events.isEmpty { result.toolTip = history(events, name: name) }
+        let tips = [info.free ? freeTip(row) : nil, events.isEmpty ? nil : history(events, name: name)].compactMap { $0 }
+        if !tips.isEmpty { result.toolTip = tips.joined(separator: "\n\n") }
         return result
+    }
+
+    private func freeLines(_ info: CardInfo, _ row: [String: Any], in content: NSView) {
+        guard info.ready else {
+            line("Account", "No API key saved", color: .secondaryLabelColor, y: 104, in: content)
+            return
+        }
+        let limits = row["free_limits"] as? [[String: Any]] ?? []
+        var y = 104.0
+        if let until = row["cooldown_until"] as? Double {
+            line("Limit reached", "Paused until " + clock(until), color: Design.critical, y: y, in: content)
+            y += 20
+        }
+        if limits.isEmpty { line("Limits", row["free_use"] as? Bool == false ? "None reported" : "Not published", color: .secondaryLabelColor, y: y, in: content) }
+        for item in limits.prefix(y > 104 ? 1 : 2) {
+            guard let label = item["label"] as? String, let total = (item["limit"] as? NSNumber)?.doubleValue, total > 0 else { continue }
+            let used = Double(number(item["used"]) ?? 0)
+            let reset = label.hasSuffix("day") ? (item["resetAt"] as? Double).map { ", resets " + clock($0) } ?? "" : ""
+            meterLine(label + reset, "\(format(Int(used))) of \(amount(total))", used / total, loadColor(used / total * 100) ?? .systemBlue, alert: used >= total * 0.9, y: y, in: content)
+            y += 26
+        }
+    }
+
+    private func clock(_ time: Double) -> String {
+        let date = Date(timeIntervalSince1970: time)
+        return date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)
+    }
+
+    private func amount(_ value: Double) -> String { value == value.rounded() ? format(Int(value)) : String(value) }
+
+    private func freeTip(_ row: [String: Any]) -> String? {
+        let sources = ["reported": "reported by the service", "documented": "limit from the documentation, use counted on this Mac"]
+        var lines = (row["free_limits"] as? [[String: Any]] ?? []).compactMap { item -> String? in
+            guard let label = item["label"] as? String, let total = (item["limit"] as? NSNumber)?.doubleValue else { return nil }
+            return "\(label): \(text(item["used"])) of \(amount(total)) (\(sources[item["source"] as? String ?? ""] ?? "counted on this Mac"))"
+        }
+        if let model = clean(row["limit_model"] as? String) { lines.insert("Model: \(model)", at: 0) }
+        if let cap = number(row["request_cap"]), cap > 0 { lines.append("Largest free request: \(format(cap)) tokens") }
+        if let cap = number(row["request_cap_kb"]), cap > 0 { lines.append("Largest free request: \(format(cap)) KB") }
+        if let context = number(row["context"]), context > 0 { lines.append("Model context: \(format(context)) tokens") }
+        if let free = row["free_only"] as? Bool { lines.append("Free Only: \(free ? "on" : "off")") }
+        return row["free_limits"] == nil || lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     private func limitLines(_ row: [String: Any], in content: NSView) {
