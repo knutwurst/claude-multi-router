@@ -168,9 +168,49 @@ class RetryTests(ProviderRequestTests):
                 with patch.object(r, 'api_open', side_effect=lambda *a, **k: (_ for _ in ()).throw(failures.pop()) if failures else send(*a, **k)):
                     self.assertEqual(self.send()[0], 200)
 
-    def test_lasting_breaks_end_after_few_attempts(self):
-        self.answers = [(500, {})] * 99
-        self.assertEqual((self.send()[0], len(self.requests)), (500, r.BROKEN_ATTEMPTS))
+    def test_broken_answers_are_repeated_as_often_as_overload(self):
+        self.answers = [(500, {})] * 12
+        self.assertEqual((self.send()[0], len(self.requests)), (200, 13))
+
+    def test_silent_service_is_asked_again_and_a_started_answer_may_pause(self):
+        begun = sse({'type': 'message_start', 'message': dict(ANSWER, content=[])}, {'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text', 'text': ''}})
+        calls = []
+
+        class Silent(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                calls.append(1)
+                if len(calls) == 1:
+                    time.sleep(0.6)
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()
+                self.wfile.write(begun)
+                self.wfile.flush()
+                time.sleep(0.6)
+                self.wfile.write(sse({'type': 'message_stop'}))
+
+        self.origin = f'http://127.0.0.1:{self.start(Silent).server_address[1]}'
+        with patch.object(r, 'SILENT_SECONDS', 0.3):
+            status, data = self.send(stream=True)
+        self.assertEqual((status, len(calls)), (200, 2))
+        self.assertIn(b'message_stop', data)
+
+    def test_attempts_end_before_claude_code_gives_up(self):
+        clock = [0]
+        with patch.object(r.time, 'monotonic', side_effect=lambda: clock[0]):
+            retries = r.Retries((1, 10))
+            while True:
+                retries.attempts += 1
+                clock[0] += retries.timeout()
+                pause = retries.pause()
+                if pause is None:
+                    break
+                clock[0] += pause
+        self.assertEqual((retries.attempts, clock[0]), (2, r.CHAT_SECONDS))
 
     def test_stream_that_breaks_after_content_is_not_repeated(self):
         text = {'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text', 'text': ''}}

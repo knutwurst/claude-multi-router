@@ -1688,8 +1688,10 @@ RETRY_DELAYS=(1,2,4,6,8,10)
 # A failed attempt can count toward the request limit of an account, so these services get fewer attempts over the same time.
 SPARSE_DELAYS=(2,5,10,20,30,40)
 RETRY_SECONDS=170
-# Broken connections, HTTP 500 and answers that end at once can have a lasting cause, so they get fewer attempts.
-BROKEN_ATTEMPTS=5
+# A service that stays silent for SILENT_SECONDS gets a new attempt. Claude Code gives up after about 300 seconds.
+SILENT_SECONDS=100
+CHAT_SECONDS=280
+READ_SECONDS=240
 def retry_wait(status,headers,data):
     """Returns how long an overloaded service asks to wait (0 without a number), or None if a new attempt does not help."""
     if str((headers or {}).get('X-Should-Retry')).lower()=='false':return None
@@ -1700,13 +1702,21 @@ def retry_wait(status,headers,data):
     except (ValueError,OverflowError):return 0
 class Retries:
     """Decides if and when the Router asks a service again during one request."""
-    def __init__(self,delays):self.delays=delays;self.end=time.monotonic()+RETRY_SECONDS;self.attempts=self.broken=0
-    def pause(self,wait=0,broken=False):
+    def __init__(self,delays):self.delays=delays;self.begin=time.monotonic();self.end=self.begin+RETRY_SECONDS;self.attempts=0
+    def pause(self,wait=0):
         """Returns the seconds until the next attempt, or None if the Router should give up."""
-        self.broken+=broken
-        if not self.delays or broken and self.broken>=BROKEN_ATTEMPTS:return None
+        if not self.delays:return None
         wait=max(wait,self.delays[min(self.attempts,len(self.delays))-1])
         return wait if time.monotonic()+wait<self.end else None
+    def timeout(self):
+        """Returns how long the next attempt may stay silent. The last one gets the rest of the time."""
+        now=time.monotonic()
+        if not self.delays:return READ_SECONDS
+        return SILENT_SECONDS if now+SILENT_SECONDS<self.end else max(1,self.begin+CHAT_SECONDS-now)
+def allow_long_reads(answer):
+    """An answer that has begun may pause longer than a service that has not answered yet."""
+    connection=getattr(getattr(getattr(answer,'fp',None),'raw',None),'_sock',None)
+    if connection:connection.settimeout(READ_SECONDS)
 class StartedStream:
     """Reads a stream up to its first content, so the Router can still repeat a request that breaks before that."""
     def __init__(self,tap):
@@ -1918,22 +1928,24 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 retries.attempts+=1;answer=None
                 try:
-                    answer=api_open(provider,origin,build(spec),timeout=240);tap=None
+                    answer=api_open(provider,origin,build(spec),timeout=retries.timeout());tap=None
                     if 'event-stream' in answer.headers.get('Content-Type',''):
                         source=HiddenKey(answer,key) if spec.keychain else answer
                         tap=_UsageTap(openai_chat.ChatStream(source,model) if spec.adapter=='openai_chat' else source);tap.start=StartedStream(tap)
-                    pause=retries.pause(broken=True) if tap and tap.start.broken else None
-                    if pause is None:return (answer,tap),None,b''
+                    pause=retries.pause() if tap and tap.start.broken else None
+                    if pause is None:
+                        allow_long_reads(answer)
+                        return (answer,tap),None,b''
                     answer.close()
                 except urllib.error.HTTPError as ex:
                     data=ex.read() if spec.keychain else b'';wait=retry_wait(ex.code,ex.headers,data)
-                    overloaded=wait is not None and bool(retries.delays);pause=None if wait is None else retries.pause(wait,ex.code==500)
+                    overloaded=wait is not None and bool(retries.delays);pause=None if wait is None else retries.pause(wait)
                     if pause is None:
                         if overloaded and wait>RETRY_SECONDS:overloaded=False
                         if not spec.keychain:raise
                         return None,ex,data
                 except (OSError,http.client.HTTPException):
-                    pause=retries.pause(broken=True)
+                    pause=retries.pause()
                     if pause is None:raise
                 end=time.monotonic()+pause
                 while time.monotonic()<end:

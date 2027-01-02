@@ -166,7 +166,7 @@ The switch also works with free accounts. Check the terms first. On 2027-01-01, 
 
 If a model is overloaded, the Router asks again for almost three minutes, with pauses that grow from 1 to 10 seconds. That makes up to 20 attempts. A failed attempt can count as a request, so services with a request limit (Kilo, OpenRouter and OrcaRouter) get up to eight attempts with pauses of up to 40 seconds.
 
-The Router also repeats a request up to four times if the connection breaks or the answer ends before its first content. The chat waits during that time. Cancel the message to stop the attempts. The Router does not repeat a request after a used up limit. With a **Fallback order** in use, it switches to the next model at once.
+The Router repeats a request in the same way if the connection breaks or the answer ends before its first content. If a service stays silent for 100 seconds, the Router asks once more. The chat waits during that time. Cancel the message to stop the attempts. The Router does not repeat a request after a used up limit. With a **Fallback order** in use, it switches to the next model at once.
 
 ### Failover
 
