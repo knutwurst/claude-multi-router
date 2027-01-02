@@ -43,6 +43,20 @@ class LedgerTests(unittest.TestCase):
         self.assertAlmostEqual(self.refused(error={'code': 'free_daily_limit_exceeded'}, provider='munito'), 12 * 3600, delta=1)
         self.assertAlmostEqual(self.refused(error={'type': 'free_daily_limit'}), 6.5 * 3600, delta=1)
 
+    def test_daily_refusal_corrects_the_count(self):
+        self.ledger.finish('vaaya', 'm', {'input': 60000, 'output': 3000}, {}, NOON)
+        used = lambda now=NOON: self.rows('vaaya', now)['Tokens per day']['used']
+        message = "This request needs about 57,000 tokens plus room for the answer, and 54,511 of today's free tokens are left. A shorter request may still fit."
+        self.assertAlmostEqual(self.refused({'Retry-After': '82692'}, {'code': 'free_daily_limit', 'message': message}), 82692, delta=1)
+        self.assertEqual(used(), 145489)
+        self.assertIsNone(self.ledger.cooldown('vaaya', 'm', NOON), 'a shorter request may pass')
+        self.ledger.finish('vaaya', 'other', {'input': 400, 'output': 11}, {}, NOON)
+        self.assertEqual(used(), 145900)
+        self.refused(error={'code': 'free_daily_limit'})
+        self.assertEqual(used(), 200000)
+        self.assertIsNotNone(self.ledger.cooldown('vaaya', 'm', NOON))
+        self.assertEqual(used(NOON + 86400), 0)
+
     def test_cooldown_ends(self):
         self.refused({'Retry-After': '30'})
         self.assertEqual(self.ledger.cooldown('vaaya', 'm', NOON + 29), NOON + 30)

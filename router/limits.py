@@ -4,6 +4,7 @@ import fcntl
 import json
 import math
 import os
+import re
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
@@ -12,6 +13,7 @@ KEEP = 2 * 86400
 HOUR = 3600
 MAX_COOLDOWN = 25 * 3600
 DAILY_CODES = ('free_daily_limit_exceeded', 'free_daily_limit')
+TOKENS_LEFT = re.compile(r"([\d,]+) of today's free tokens (?:are|is) left")
 COLUMNS = {'requests': (0,), 'input_tokens': (1,), 'output_tokens': (2,), 'tokens': (1, 2)}
 NAMES = {'requests': 'Requests', 'input_tokens': 'Input tokens', 'output_tokens': 'Output tokens', 'tokens': 'Tokens'}
 
@@ -159,12 +161,22 @@ class Ledger:
                 pass
         candidates += [_moment(x.get('retry_after_seconds'), now) for x in (error, metadata)]
         candidates.append(_moment(headers.get('x-ratelimit-reset'), now))
+        fits = False
         if error.get('code') in DAILY_CODES or error.get('type') in DAILY_CODES:
-            zone = next((x.zone for x in limits if x.window == 'day'), 'UTC')
-            candidates.append(_day(now, zone)[1])
+            daily = next((x for x in limits if x.window == 'day'), None)
+            reset = _day(now, daily.zone if daily else 'UTC')[1]
+            candidates.append(reset)
+            if daily and daily.kind == 'tokens':
+                # Other programs can use the same key, so the number of the service replaces the local count.
+                found = TOKENS_LEFT.search(str(error.get('message')))
+                left = int(found[1].replace(',', '')) if found else 0
+                fits = left > 0
+                self.report(provider, '*' if daily.shared else model, [{'kind': daily.kind, 'window': 'day', 'zone': daily.zone,
+                            'limit': daily.amount, 'used': max(0, daily.amount - left), 'resetAt': reset}], now)
         candidates.append(now + (15 if status == 503 else 60))
         end = min(next(x for x in candidates if x is not None and x > now), now + MAX_COOLDOWN)
-        self._update(provider, (model,), lambda entry: entry.update(cooldown=end))
+        # Only this request was too large if tokens are left. Shorter ones may still pass.
+        self._update(provider, (model,), lambda entry: entry.update(cooldown=0 if fits else end))
         return end
 
     def quota_used_up(self, provider, now):
