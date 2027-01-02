@@ -165,7 +165,7 @@ def sync_plugin_config():
     if type(port) is not int or not 1<=port<=65535:raise ValueError('Invalid router port')
     data={'port':port,'gateway_token':c['gateway_token'],'ollama':'ollama' not in visibility(c)['hidden_providers'],'ollama_keep':ollama.keep_minutes(c.get('ollama_keep'))}
     # The plugin reads this file often and loads the model list again when this value changes.
-    data['catalog']=hashlib.sha256(json.dumps([c.get('all_models'),c.get('all_labels')],sort_keys=True).encode()).hexdigest()[:16]
+    data['catalog']=hashlib.sha256(json.dumps([c.get('all_models'),c.get('all_labels'),_card_settings(c)['order']],sort_keys=True).encode()).hexdigest()[:16]
     if endpoint:=provider_paths(c).get('ollama_endpoint'):data['ollama_base']=paths.origin(endpoint,local=True)
     dump(safe(STATE/'plugin.json'),data)
 def quit_status():
@@ -282,6 +282,19 @@ def _card_settings(c):
         before=next((x for x in reversed(known[:index]) if x in order),None)
         order.insert(order.index(before)+1 if before else 0,card)
     return {'order':order,'shown':{x:shown[x] for x in known if type(shown.get(x)) is bool}}
+def card_rank(c):
+    # Codex Pool has no card of its own and follows Codex with Pool.
+    order=_card_settings(c)['order'];ranks={card:(i,0) for i,card in enumerate(order)}
+    return {**ranks,'pool-only':(ranks['pool'][0],1)}
+def in_card_order(ids,routes,c):
+    # The services follow the cards. API services with many models list them by name, the others keep the strongest model first.
+    ranks=card_rank(c);last=(len(ranks),0)
+    def key(name):
+        route=routes.get(name)
+        if not isinstance(route,list) or len(route)!=2:return last,''
+        provider,model=route
+        return ranks.get(provider,last),str(model).casefold() if provider in API_PROVIDERS and API_PROVIDERS[provider].keychain else ''
+    return sorted(ids,key=key)
 def _card_ready(card,c):
     if card in ACCOUNT_PROVIDERS:
         signed=c.get('signed_in')
@@ -304,6 +317,7 @@ def set_cards(data):
     if not isinstance(order,list) or any(x not in known for x in order) or len(set(order))!=len(order):raise ValueError('Invalid card settings.')
     if not isinstance(shown,dict) or any(x not in known or type(v) is not bool for x,v in shown.items()):raise ValueError('Invalid card settings.')
     update_config(lambda c:c.update(cards={'order':order,'shown':shown}))
+    sync_plugin_config()
     return stats_data()
 def reset_usage():
     def reset(c):
@@ -941,7 +955,8 @@ def model_options():
     providers=[dict(id=provider,label=label,available=bool(found[provider]),enabled=provider not in hidden['hidden_providers'],
         models=[dict(id=model,enabled=provider+':'+model not in hidden['hidden_models'],**_image_note(provider,model,c)) for model in dict.fromkeys(found[provider]+[x.partition(':')[2] for x in hidden['hidden_models'] if x.startswith(provider+':')])]) for provider,label in catalog_providers()]
     providers.append(dict(id='ollama',label='Ollama (local, plugin only)',available=True,enabled='ollama' not in hidden['hidden_providers'],models=[]))
-    return {'providers':providers}
+    ranks=card_rank(c)
+    return {'providers':sorted(providers,key=lambda x:ranks[x['id']])}
 def set_visibility(data):
     known={provider for provider,_ in catalog_providers()}|{'ollama'}
     if not isinstance(data,dict) or set(data)!={'hidden_providers','hidden_models'} or any(not isinstance(v,list) or any(not isinstance(x,str) for x in v) for v in data.values()):raise ValueError('Invalid model selection.')
@@ -2066,12 +2081,15 @@ class Handler(BaseHTTPRequestHandler):
                 c=config();ids=api_models(service) if service in API_PROVIDERS else c.get('all_models',[])
                 labels=c.get('all_labels',{}) if path.startswith('/all') else {}
                 routes=c.get('all_routes',{}) if path.startswith('/all') else {}
-                data=[]
+                data=[];ranks=card_rank(c)
+                if path.startswith('/all') and isinstance(routes,dict):ids=in_card_order(ids,routes,c)
                 for x in ids:
                     item=dict(id=x,type='model',display_name=labels.get(x,x))
                     route=routes.get(x) if isinstance(routes,dict) else None
                     if isinstance(route,list) and len(route)==2 and route[0] in route_providers():
                         if route[0] in API_PROVIDERS and free_only_on(route[0],c) and route[1] not in c.get(route[0]+'_models',[]):continue
+                        # The plugin adds the Ollama models itself and needs their place in the list.
+                        if path.startswith('/all') and ranks[route[0]]>ranks['ollama']:item['after_ollama']=True
                         item['reasoning_efforts']=model_reasoning_efforts(route[0],route[1])
                         if route[0] in API_PROVIDERS and API_PROVIDERS[route[0]].keychain:item.update(model_details(route[0],route[1],c))
                     data.append(item)

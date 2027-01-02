@@ -94,9 +94,9 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   const modelMenu: Menu = { key: 'model', value, options: models, searchable: true, onSelect: actions.setModel }
   const effortMenu: Menu = { key: 'reasoning-effort', value: effort, options: efforts, onSelect: actions.setEffort }
   // A favorite of a hidden or removed model stays saved and returns with the model.
-  const favorites = (state.favorites ?? []).flatMap(one => {
-    const entry = entries.find(row => row.value === one.model)
-    return entry ? [{ ...one, label: one.effort ? `${entry.label} · ${effortName(one.effort)}` : entry.label }] : []
+  const favorites = entries.flatMap(entry => {
+    const one = state.favorites?.find(row => row.model === entry.value)
+    return one ? [{ ...one, label: one.effort ? `${entry.label} · ${effortName(one.effort)}` : entry.label }] : []
   }).slice(0, selectLimit - 1)
   const favoriteMenu: Menu = { key: 'favorites', title: 'Favorites', value, options: favorites.map(one => ({ value: one.model, label: one.label })),
     onSelect: async name => {

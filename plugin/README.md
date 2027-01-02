@@ -19,7 +19,7 @@ The plugin adds `/router` to Claude Code in the terminal and in Claude Desktop's
 
 New chats start with the last setting you chose in any chat: service, model, reasoning effort and mode. Before your first choice, routing is off. Claude Code saves your choice per chat, so a change in one chat does not affect other chats you already use. Picking a model in the bar keeps the mode you set. `/router model ID` turns on full routing unless you chose subagent mode.
 
-The app controls the list. Open **Select models** there to hide services or single models. Open chats pick up a change within about 10 seconds, without `/reload-plugins`. Claude Desktop shows up to 64 entries in the plugin's picker.
+The app controls the list. The services appear in the order of your cards. Open **Select models** there to hide services or single models. Open chats pick up a change within about 10 seconds, without `/reload-plugins`. Claude Desktop shows up to 64 entries in the plugin's picker.
 
 Click the star in the bar to save the current model as a favorite, and click it again to remove it. The **Favorites** menu next to it switches between saved models. Each favorite keeps the reasoning effort you last used with it, and all chats share the list.
 

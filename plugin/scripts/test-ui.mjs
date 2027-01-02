@@ -103,7 +103,7 @@ try {
   }
   const stars = named(render(base, { favorites }), 'Select').at(-1)
   assert.deepEqual([stars.props.key, stars.props.value, stars.props.options.map(one => one.label)],
-    ['favorites', '', ['Favorites', 'DeepSeek · deepseek-v4-pro', '✓ Codex with Pool · example-long · High']], 'a missing model is not offered')
+    ['favorites', '', ['Favorites', '✓ Codex with Pool · example-long · High', 'DeepSeek · deepseek-v4-pro']], 'a missing model is not offered')
   assert.ok(!named(render(base, { favorites: [{ model: 'gone' }] }), 'Select').some(node => node.props.key === 'favorites'), 'no empty menu')
   calls.length = 0
   await stars.props.onSelect('')
@@ -230,6 +230,11 @@ export const update = async (_, one, change) => { states.set(one, change(await r
   await pick('favorites', 'kimi-pro')
   await star()
   assert.equal(await favoriteLabels(), undefined)
+  const { loadCatalog } = await import(pathToFileURL(join(dist, 'discovery.js')).href)
+  const fetchList = async url => ({ ok: true, status: 200, headers: {}, text: url.endsWith('/health') ? 'OK' : url.endsWith('/api/tags') ? '{"models":[{"name":"local"}]}'
+    : JSON.stringify({ data: [{ id: 'a' }, { id: 'b', after_ollama: true }] }) })
+  const mixed = await loadCatalog({ ...host, http: { fetch: fetchList }, fs: { read: async () => JSON.stringify({ port: 17843, gateway_token: 'test' }) } })
+  assert.deepEqual(mixed.models.map(one => one.name), ['a', 'ollama-local:local', 'b'], 'Ollama sits at the place of its card')
   console.log('Favorites and catalog tests passed')
 
   const mode = async value => { await named(await bar(), 'Button').find(node => node.props.key === `mode-${value}`).props.onPress() }

@@ -16,7 +16,8 @@ export async function isReachable($: EngineInterface, model = '') {
 
 export async function loadCatalog($: EngineInterface, selected = ''): Promise<Discovery> {
   const [router, local] = await Promise.all([source($), source($, 'ollama-local:')])
-  const models = [...router.models, ...local.models]
+  // The Router sends its models in the order of the cards in the app. Ollama goes to the place of its card.
+  const models = [...router.models.filter(row => !row.afterOllama), ...local.models, ...router.models.filter(row => row.afterOllama)]
   const current = models.find(row => row.name === selected)
   if (current && selected.startsWith('ollama-local:')) {
     const connection = await getConnection($, '', selected)

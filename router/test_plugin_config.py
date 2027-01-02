@@ -50,6 +50,16 @@ class PluginConfigTests(unittest.TestCase):
         self.assertEqual(saved('a'), first)
         self.assertNotEqual(saved('a', 'b'), first)
 
+    def test_models_follow_the_cards(self):
+        routes = {'v2': ['vaaya', 'b-1'], 'v1': ['vaaya', 'A-9'], 'd1': ['deepseek', 'z'], 'd2': ['deepseek', 'a'], 'po': ['pool-only', 'x'], 'p': ['pool', 'x']}
+        before = router._save_all_catalog(([{'name': x, 'labelOverride': x} for x in routes], routes)) or json.loads((self.state / 'plugin.json').read_text())['catalog']
+        router.set_cards({'order': ['vaaya', 'ollama', 'pool', 'deepseek'], 'shown': {}})
+        c = router.config()
+        self.assertEqual(router.in_card_order(c['all_models'], c['all_routes'], c), ['v1', 'v2', 'p', 'po', 'd1', 'd2'])
+        self.assertNotEqual(json.loads((self.state / 'plugin.json').read_text())['catalog'], before)
+        ranks = router.card_rank(c)
+        self.assertEqual([ranks[x] > ranks['ollama'] for x in ('vaaya', 'pool-only', 'deepseek')], [False, True, True])
+
     def test_invalid_port_does_not_replace_existing_plugin_config(self):
         target = self.state / 'plugin.json'
         target.write_text('{"port":1234}')

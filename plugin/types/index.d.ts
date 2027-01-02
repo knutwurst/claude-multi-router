@@ -21,6 +21,7 @@ export type RouterModel = {
   contextLength: number
   requestCap?: number
   free?: boolean
+  afterOllama?: boolean
   maximumContext?: number
   parameterContext?: number
   efforts: Thinking[]
