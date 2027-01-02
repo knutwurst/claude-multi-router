@@ -408,26 +408,32 @@ def provider_account(provider,c):
 def limit_scope(provider,c):
     account=provider_account(provider,c)
     return provider+'/'+account['id'] if account else provider
-def account_switch_on(provider,c):return API_PROVIDERS[provider].keychain and (c.get('account_switch') or {}).get(provider) is True
+# DeepSeek and Kimi keep their first key in config.json. It acts as an account with this ID, further accounts are in the Keychain.
+MAIN_ACCOUNT='main'
+def provider_accounts(provider,c):
+    items=((c.get('provider_accounts') or {}).get(provider) or {}).get('items',[]);spec=API_PROVIDERS[provider];origin=api_origin(provider,c)
+    return items if spec.keychain or not _config_key(provider,origin,c) else [{'id':MAIN_ACCOUNT,'title':'Default','origin':origin},*items]
+def _config_key(provider,origin,c):
+    return (c.get(provider+'_key') or '' if origin==API_PROVIDERS[provider].endpoint else (c.get(provider+'_endpoint_keys') or {}).get(origin) or '').strip()
+def account_switch_on(provider,c):return (c.get('account_switch') or {}).get(provider) is True
 def set_account_switch(provider,on):
-    _keychain_provider(provider);update_config(lambda c:c.setdefault('account_switch',{}).update({provider:bool(on)}))
+    _api_provider(provider);update_config(lambda c:c.setdefault('account_switch',{}).update({provider:bool(on)}))
     return {'account_switch':bool(on)}
 def with_account(provider,account,c):
-    accounts=c['provider_accounts']
-    return dict(c,provider_accounts=dict(accounts,**{provider:dict(accounts[provider],selected=account)}))
+    accounts=c.get('provider_accounts') or {}
+    return dict(c,provider_accounts=dict(accounts,**{provider:dict(accounts.get(provider) or {'items':[]},selected=account)}))
 def account_configs(provider,c):
-    selected=provider_account(provider,c)
-    if not selected or not account_switch_on(provider,c):return [c]
+    selected=(provider_account(provider,c) or {'id':MAIN_ACCOUNT})['id']
+    if not account_switch_on(provider,c):return [c]
     origin=api_origin(provider,c)
-    return [c,*(with_account(provider,x['id'],c) for x in c['provider_accounts'][provider]['items'] if x['id']!=selected['id'] and x['origin']==origin)]
+    return [c,*(with_account(provider,x['id'],c) for x in provider_accounts(provider,c) if x['id']!=selected and x['origin']==origin)]
 def _key_name(provider,account):return ':'.join((provider,account['id'],account['origin']))
 def api_target(provider,c):
     spec=API_PROVIDERS[provider];origin=api_origin(provider,c)
-    if spec.keychain:
-        account=provider_account(provider,c)
+    account=provider_account(provider,c)
+    if spec.keychain or account and account['origin']==origin:
         return origin,credentials.load(_key_name(provider,account)) if account and account['origin']==origin else ''
-    key=c.get(provider+'_key','') if origin==spec.endpoint else (c.get(provider+'_endpoint_keys') or {}).get(origin,'')
-    return origin,key.strip()
+    return origin,_config_key(provider,origin,c)
 
 class NoProviderRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
@@ -627,8 +633,10 @@ def set_key(provider='deepseek'):
     update_config(save)
 def _keychain_provider(provider):
     if provider not in API_PROVIDERS or not API_PROVIDERS[provider].keychain:raise ValueError('This service has no separate accounts.')
+def _api_provider(provider):
+    if provider not in API_PROVIDERS:raise ValueError('Unknown API service.')
 def add_provider_account(provider,data):
-    _keychain_provider(provider)
+    _api_provider(provider)
     title,key=(data.get('title'),data.get('key')) if isinstance(data,dict) else (None,None)
     title=title.strip() if isinstance(title,str) else ''
     if not 1<=len(title)<=40 or not title.isprintable():raise ValueError('Enter an account name with 1 to 40 characters.')
@@ -641,7 +649,7 @@ def add_provider_account(provider,data):
     update_config(change)
     return {'id':account['id']}
 def set_account_key(provider,account,data):
-    _keychain_provider(provider);key=data.get('key') if isinstance(data,dict) else None
+    _api_provider(provider);key=data.get('key') if isinstance(data,dict) else None
     if not isinstance(key,str) or not key.strip():raise ValueError('Enter the API key.')
     c=config();rows=(c.get('provider_accounts') or {}).get(provider) or {}
     old=next((x for x in rows.get('items',[]) if x['id']==account),None)
@@ -662,22 +670,21 @@ def mask_key(key):
 def key_hints():
     c=config();found=[]
     for provider,spec in API_PROVIDERS.items():
-        rows=((c.get('provider_accounts') or {}).get(provider) or {}).get('items',[]) if spec.keychain else [{'id':''}]
+        rows=provider_accounts(provider,c)
         for row in rows:
-            try:key=credentials.load(_key_name(provider,row)) if spec.keychain else api_target(provider,c)[1]
+            try:key=_config_key(provider,row['origin'],c) if row['id']==MAIN_ACCOUNT else credentials.load(_key_name(provider,row))
             except ValueError:key=''
             if key:found.append((provider,row['id'],key))
     return [dict(provider=provider,account=account,hint=mask_key(key),also=sorted({API_PROVIDERS[x].label for x,_,other in found if other==key and x!=provider})) for provider,account,key in found]
 def select_provider_account(provider,account):
-    _keychain_provider(provider)
+    _api_provider(provider)
     def change(c):
-        rows=(c.get('provider_accounts') or {}).get(provider) or {}
-        if account not in [x['id'] for x in rows.get('items',[])]:raise ValueError('Unknown account.')
-        rows['selected']=account
+        if account not in [x['id'] for x in provider_accounts(provider,c)]:raise ValueError('Unknown account.')
+        c.setdefault('provider_accounts',{}).setdefault(provider,{'items':[]})['selected']=account
     update_config(change)
     return {'selected':account}
 def remove_provider_account(provider,account):
-    _keychain_provider(provider);removed=[]
+    _api_provider(provider);removed=[]
     def change(c):
         rows=(c.get('provider_accounts') or {}).get(provider) or {}
         removed.extend(x for x in rows.get('items',[]) if x['id']==account)
@@ -686,14 +693,16 @@ def remove_provider_account(provider,account):
         if rows.get('selected')==account:rows['selected']=rows['items'][0]['id'] if rows['items'] else None
         trusted=(c.get('unfunded') or {}).get(provider)
         if trusted:c['unfunded'][provider]=[x for x in trusted if x!=account]
-        if not rows['items']:_forget_models(c,provider)
+        if not provider_accounts(provider,c):_forget_models(c,provider)
     update_config(change);credentials.delete(_key_name(provider,removed[0]));ledger().forget(provider+'/'+account)
     return {'removed':account}
 def remove_key(provider):
     if provider not in API_PROVIDERS or API_PROVIDERS[provider].keychain:raise ValueError('Remove the accounts of this service instead.')
     def change(c):
         for key in ('_key','_endpoint_keys'):c.pop(provider+key,None)
-        _forget_models(c,provider)
+        rows=(c.get('provider_accounts') or {}).get(provider) or {}
+        if not rows.get('items'):_forget_models(c,provider)
+        elif rows.get('selected') not in [x['id'] for x in rows['items']]:rows['selected']=rows['items'][0]['id']
     update_config(change);ledger().forget(provider)
     return {'removed':provider}
 def _drop_routes(c,provider):
@@ -763,10 +772,13 @@ def remove_custom_provider(name):
     ledger().forget(name)
     for account in accounts:credentials.delete(_key_name(name,account))
     return {'removed':name}
+def _account_list(provider,c):
+    items=[dict(id=x['id'],title=x['title']) for x in provider_accounts(provider,c)];account=provider_account(provider,c)
+    return {'selected':account['id'] if account else MAIN_ACCOUNT if any(x['id']==MAIN_ACCOUNT for x in items) else None,'items':items}
 def list_providers():
     c=config();rows=c.get('custom_providers') or {};hidden=visibility(c)['hidden_providers']
     return [dict(id=name,enabled=name not in hidden,has_key=has_key(name),label=spec.label,adapter=spec.adapter,base_url=spec.endpoint+spec.models_path.removesuffix('/models'),symbol=spec.symbol,note=spec.note,
-        custom=spec.custom,keychain=spec.keychain,account_switch=account_switch_on(name,c),free_only=free_only_on(name,c),free_proof=spec.free_proof,unfunded=(c.get('unfunded') or {}).get(name,[]),free_reason=free_service_reason(name,c) if free_only_on(name,c) else '',accounts={'selected':None,'items':[],**{k:[dict(id=x['id'],title=x['title']) for x in v] if k=='items' else v for k,v in ((c.get('provider_accounts') or {}).get(name) or {}).items()}},models=rows.get(name,{}).get('models',[]),available_models=c.get(name+'_models',[]) if has_key(name) else []) for name,spec in API_PROVIDERS.items()]
+        custom=spec.custom,keychain=spec.keychain,account_switch=account_switch_on(name,c),free_only=free_only_on(name,c),free_proof=spec.free_proof,unfunded=(c.get('unfunded') or {}).get(name,[]),free_reason=free_service_reason(name,c) if free_only_on(name,c) else '',accounts=_account_list(name,c),models=rows.get(name,{}).get('models',[]),available_models=c.get(name+'_models',[]) if has_key(name) else []) for name,spec in API_PROVIDERS.items()]
 def read(p):
     d=json.loads(safe(p).read_bytes())
     if not isinstance(d,dict):raise ValueError(str(p))
@@ -1708,7 +1720,7 @@ def quota_message(spec,scope,now):
     return f"{spec.label}: Your account used up its {int(limit.amount)} free requests per hour. This limit covers all free models together. Try again {'probably at '+clock(likely)+', ' if likely else ''}at the latest at {clock(latest)}, or choose a model from another service."
 class Retries:
     """Decides if and when the Router asks a service again during one request."""
-    def __init__(self,delays):self.delays=delays;self.begin=time.monotonic();self.end=self.begin+RETRY_SECONDS;self.attempts=0
+    def __init__(self,delays,begin=None):self.delays=delays;self.begin=begin or time.monotonic();self.end=self.begin+RETRY_SECONDS;self.attempts=0
     def pause(self,wait=0):
         """Returns the seconds until the next attempt, or None if the Router should give up."""
         if not self.delays:return None
@@ -1886,12 +1898,18 @@ class Handler(BaseHTTPRequestHandler):
         raise first
     def _forward(self,provider,model,body,effort,seen,strict=False):
         c=config();self._account=None;options=account_configs(provider,c)
+        self._begun=None
         if len(options)==1:return self._send(provider,model,body,effort,seen,strict,c)
         chat=(chat_key(body),'account');origin=(limit_scope(provider,c),model);sticky=AFFINITY.get(chat,origin,time.time())
-        options.sort(key=lambda x:(limit_scope(provider,x),model)!=sticky);first=None
+        options.sort(key=lambda x:(limit_scope(provider,x),model)!=sticky);first=None;self._begun=time.monotonic()
         for option in options:
             account=provider_account(provider,option);self._account=account['title'] if option is not c else None
             try:self._send(provider,model,body,effort,seen,strict,option)
+            except urllib.error.HTTPError as ex:
+                # DeepSeek and Kimi: HTTP 402 means an empty balance.
+                if option is c and ex.code not in (402,429):raise
+                if first is None:first=ex
+                continue
             except ProviderRefusal as ex:
                 if option is c and ex.status!=429:raise
                 if ex.status==429 and (first is None or int(ex.headers['Retry-After'])<int(first.headers['Retry-After'])):first=ex
@@ -1928,7 +1946,7 @@ class Handler(BaseHTTPRequestHandler):
             ledger().start(scope,limited,now,free)
         res=None;settings=failover_settings(c);overloaded=False
         # With a fallback order, the next model answers at once instead.
-        retries=Retries(() if settings['enabled'] and settings['chain'] else SPARSE_DELAYS if any(x.kind=='requests' and x.window in ('day','hour') for x in spec.limits) else RETRY_DELAYS)
+        retries=Retries(() if settings['enabled'] and settings['chain'] else SPARSE_DELAYS if any(x.kind=='requests' and x.window in ('day','hour') for x in spec.limits) else RETRY_DELAYS,getattr(self,'_begun',None))
         def attempt(spec):
             nonlocal overloaded
             while True:
@@ -2056,6 +2074,7 @@ class Handler(BaseHTTPRequestHandler):
                 if provider in API_PROVIDERS:
                     route=self._serve(provider,actual,d,requested_effort,seen)
                     if route!=(provider,actual):name=API_PROVIDERS[route[0]].label;activity['requested_model']=route[1];check=None
+                    if getattr(self,'_account',None):check=None
                     failure=False;return
             else:
                 if not path.startswith('/claude'):d=with_external_rules(d)
@@ -2066,6 +2085,7 @@ class Handler(BaseHTTPRequestHandler):
                 activity['requested_model']=d['model']
                 route=self._serve(service,d['model'],d,None,seen)
                 if route!=(service,d['model']):name=API_PROVIDERS[route[0]].label;activity['requested_model']=route[1];check=None
+                if getattr(self,'_account',None):check=None
                 failure=False;return
             meter={'input':0,'output':0,'measured':False}
             if all_route:

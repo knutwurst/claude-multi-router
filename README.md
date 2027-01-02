@@ -123,7 +123,7 @@ I tested both plugin cases with the Claude Code CLI and local test servers. I ha
 
 ## API Providers
 
-Open Settings > **API Providers**, pick a service and choose **Add key**. The Router stores these keys in the macOS Keychain. **Change key** replaces the saved key of the account in use, and the same row shows the start and the end of the key as it is stored. It warns you if another service has the same key. **Remove account** deletes the account and its key from your Mac. Turn off **Use ...** at the top of a service to hide its models and its card while the key stays saved. The DeepSeek and Kimi pages have the same switch and a **Remove key** button. You can save several accounts for a service, for example two subscriptions, and select the one to use. The Router stays with that account unless you turn on **Switch accounts at a limit**.
+Open Settings > **API Providers**, pick a service and choose **Add key**. The Router stores these keys in the macOS Keychain. **Change key** replaces the saved key of the account in use, and the same row shows the start and the end of the key as it is stored. It warns you if another service has the same key. **Remove account** deletes the account and its key from your Mac. Turn off **Use ...** at the top of a service to hide its models and its card while the key stays saved. The DeepSeek and Kimi pages have the same switch. They call the first key "Default". You can save several accounts for a service, for example two subscriptions, and select the one to use. The Router stays with that account unless you turn on **Switch accounts at a limit**.
 
 **Add provider** connects any other service with an OpenAI-compatible or Anthropic-compatible HTTPS API. Enter its address and choose whether you allow paid requests. The Router loads the model list from the service. Enter model IDs yourself if the service has no list.
 
@@ -158,7 +158,7 @@ The cards show what the service reports. If it reports nothing, they show the do
 
 After a service refuses a request because of a limit, the Router pauses that model for the account in use until the reset time. Select another account to continue at once. Each account has its own counts. Two keys of the same account still share the limit at the service.
 
-**Switch accounts at a limit** appears once a service has two accounts. It is off by default. If you turn it on, the Router continues the chat with the next account after HTTP 429 and keeps the chat there. New chats start with the selected account. The next account may bill the whole chat as new input once, because it can lack the cache. Free Only checks each account and skips one without proof. With Free Only off, a switch can move a chat from a free account to a paid one.
+You can save several accounts for each API service, including DeepSeek and Kimi. **Switch accounts at a limit** needs at least two of them. It is off by default. DeepSeek and Kimi also switch when the balance is empty (HTTP 402). If you turn it on, the Router continues the chat with the next account after HTTP 429 and keeps the chat there. New chats start with the selected account. The next account may bill the whole chat as new input once, because it can lack the cache. Free Only checks each account and skips one without proof. With Free Only off, a switch can move a chat from a free account to a paid one.
 
 The switch also works with free accounts. Check the terms first. On 2027-01-01, [OpenRouter](https://openrouter.ai/terms), [Vaaya](https://vaaya.ai/terms) and [TokenRouter](https://www.tokenrouter.com/docs/terms-of-use/) prohibited extra accounts to get around limits, [Kilo](https://kilo.ai/terms) allowed one account per person or company, and [Munito](https://legal.munito.ai/terms) prohibited bypassing usage limits. A service can block your accounts.
 
@@ -218,7 +218,7 @@ The app keeps your data in `~/Library/Application Support/Claude Multi Router`, 
 
 | File | Content |
 |---|---|
-| `config.json` | API keys for DeepSeek and Kimi, gateway token, model and card selection, usage counters |
+| `config.json` | First API key of DeepSeek and Kimi (further keys are in the Keychain), gateway token, model and card selection, usage counters |
 | `plugin.json` | Port, gateway token and the Ollama switch for the plugin |
 | `limits.json` | Request counts and pauses of the API providers |
 | `local.json` | Optional paths that you create yourself |

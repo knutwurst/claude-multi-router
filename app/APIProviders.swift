@@ -43,6 +43,9 @@ final class APIProviders: NSObject {
     struct KeyHint: Decodable { let provider: String; let account: String; let hint: String; let also: [String] }
     struct Failover: Decodable { let enabled: Bool; let chain: [[String]] }
 
+    /// The key in config.json that DeepSeek and Kimi had before they could have several accounts.
+    private static let mainAccount = "main"
+
     var command: Command?
     var onChange: (() -> Void)?
     var onSaved: (() -> Void)?
@@ -84,7 +87,7 @@ final class APIProviders: NSObject {
     }
 
     /// The shortened key as it is stored now, so the user can compare it with the original.
-    private func savedKey(_ provider: String, _ account: String = "") -> String {
+    private func savedKey(_ provider: String, _ account: String = APIProviders.mainAccount) -> String {
         guard let row = hints.first(where: { $0.provider == provider && $0.account == account }) else { return "" }
         return "Saved: \(row.hint)" + (row.also.isEmpty ? "" : "\nWarning: the same key is saved for \(row.also.joined(separator: ", ")).") + "\n"
     }
@@ -150,13 +153,7 @@ final class APIProviders: NSObject {
                 self?.run(["confirm-unfunded", provider.id, account, on ? "on" : "off"], done: on ? "Account confirmed." : "Confirmation removed.")
             })
         }
-        if provider.accounts.items.count > 1 {
-            list.append(.init(title: "Switch accounts at a limit", detail: "Continues with your next account when the service reports a limit (HTTP 429). Many services do not allow several free accounts.",
-                              checked: { [weak self] in self?.current?.account_switch ?? false }) { [weak self] in
-                let on = !provider.account_switch
-                self?.run(["account-switch", provider.id, on ? "on" : "off"], done: on ? "Account switch is on." : "Account switch is off.")
-            })
-        }
+        list.append(switchAction(provider))
         list.append(.init(title: "Failover for all services", detail: "Continues with the next model below if a service reports a limit (HTTP 429 or 503). A fallback sends the whole chat to another company.",
                           checked: { [weak self] in self?.failover.enabled ?? false }) { [weak self] in
             guard let self else { return }
@@ -187,15 +184,33 @@ final class APIProviders: NSObject {
         }
     }
 
+    /// Always visible, so you can see that a service takes several keys.
+    private func switchAction(_ provider: Provider) -> ProviderSettings.Action {
+        guard provider.accounts.items.count > 1 else {
+            return .init(title: "Switch accounts at a limit", detail: "Needs a second account. The Router can then continue with the next key when one reaches its limit.", button: "Add account") { [weak self] in self?.addAccount(provider) }
+        }
+        let terms = provider.keychain ? "Many services do not allow several free accounts." : "It also switches when the balance is empty (HTTP 402)."
+        return .init(title: "Switch accounts at a limit", detail: "Continues with your next account when the service reports a limit (HTTP 429). Two keys of one account share its limit. " + terms,
+                     checked: { [weak self] in self?.all.first { $0.id == provider.id }?.account_switch ?? false }) { [weak self] in
+            let on = !provider.account_switch
+            self?.run(["account-switch", provider.id, on ? "on" : "off"], done: on ? "Account switch is on." : "Account switch is off.")
+        }
+    }
+
     /// Actions for a service with its own settings page.
     func ownPageActions(_ id: String) -> [ProviderSettings.Action] {
         guard let provider = all.first(where: { $0.id == id }) else { return [] }
-        guard provider.has_key else { return [enabledAction(provider)] }
-        return [enabledAction(provider), .init(title: "Remove key", detail: savedKey(provider.id) + "Deletes all saved \(provider.label) keys from this Mac.", button: "Remove") { [weak self] in
-            Design.confirm("Remove the \(provider.label) keys?", detail: "This deletes the keys for all \(provider.label) addresses from this Mac. They stay valid at \(provider.label).", action: "Remove", destructive: true, in: self?.window?()) {
-                if $0 { self?.run(["provider-key-remove", provider.id], done: "Key removed.") }
-            }
-        }]
+        guard provider.has_key || !provider.accounts.items.isEmpty else { return [enabledAction(provider)] }
+        let account = provider.accounts.items.first { $0.id == provider.accounts.selected }
+        var list = [enabledAction(provider), switchAction(provider),
+                    .init(title: "Account", detail: account.map { "In use: \($0.title)." } ?? "No account selected.", button: account?.title ?? "Choose", menu: { [weak self] in self?.accountMenu(provider) ?? [] }) {}]
+        if let account, account.id != Self.mainAccount {
+            list.append(.init(title: "Key of \(account.title)", detail: savedKey(provider.id, account.id) + "Stored in the macOS Keychain.", button: "Change key") { [weak self] in self?.changeKey(provider, account) })
+        }
+        if let main = provider.accounts.items.first(where: { $0.id == Self.mainAccount }) {
+            list.append(.init(title: "Remove key of \(main.title)", detail: savedKey(provider.id) + "Deletes the \(main.title) keys for all \(provider.label) addresses from this Mac. Other accounts stay.", button: "Remove") { [weak self] in self?.removeAccount(provider, main) })
+        }
+        return list
     }
 
     // MARK: Accounts
@@ -215,8 +230,8 @@ final class APIProviders: NSObject {
     }
 
     private func removeAccount(_ provider: Provider, _ account: Account) {
-        Design.confirm("Remove the \(provider.label) account \(account.title)?", detail: "This deletes the key from the Keychain of this Mac. The key stays valid at \(provider.label).", action: "Remove", destructive: true, in: window?()) { [weak self] in
-            if $0 { self?.run(["provider-account-remove", provider.id, account.id], done: "Account removed.") }
+        Design.confirm("Remove the \(provider.label) account \(account.title)?", detail: account.id == Self.mainAccount ? "This deletes its keys for all \(provider.label) addresses from this Mac. They stay valid at \(provider.label)." : "This deletes the key from this Mac. The key stays valid at \(provider.label).", action: "Remove", destructive: true, in: window?()) { [weak self] in
+            if $0 { self?.run(account.id == Self.mainAccount ? ["provider-key-remove", provider.id] : ["provider-account-remove", provider.id, account.id], done: "Account removed.") }
         }
     }
 

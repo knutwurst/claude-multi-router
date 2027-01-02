@@ -184,7 +184,7 @@ class AccountSwitchTests(ProviderRequestTests):
         self.assertEqual((self.send('vaaya', 'paid')[0], self.used()), (429, ['a']))
         self.assertEqual({x['id']: x['account_switch'] for x in r.list_providers()}['vaaya'], False)
         with self.assertRaises(ValueError):
-            r.set_account_switch('deepseek', True)
+            r.set_account_switch('unknown', True)
 
     def test_switches_on_a_limit_and_keeps_the_chat_there(self):
         self.answers = [LIMIT]
@@ -229,6 +229,51 @@ class AccountSwitchTests(ProviderRequestTests):
         self.answers = [(429, {}, {'Retry-After': '300'}), (401, {}), (429, {}, {'Retry-After': '30'})]
         self.assertEqual((self.send('vaaya', 'paid')[0], self.used()), (429, ['a', 'b', 'c']))
         self.assertIn(int(self.headers['Retry-After']), (29, 30))
+
+    def paid(self, *ids):
+        items = [{'id': x, 'title': 'Key ' + x, 'origin': r.API_PROVIDERS['deepseek'].endpoint} for x in ids]
+        r.update_config(lambda c: (c.update(deepseek_key=KEY), c['provider_accounts'].update(deepseek={'items': items})))
+        r.set_account_switch('deepseek', True)
+
+    def test_deepseek_switches_at_a_limit_and_with_an_empty_balance(self):
+        self.paid('a', 'b')
+        for status in (402, 429):
+            with self.subTest(status=status):
+                self.requests.clear()
+                self.answers = [(status, {}), (status, {})]
+                chat = [{'role': 'user', 'content': str(status)}]
+                self.assertEqual((self.send('deepseek', messages=chat)[0], self.used()), (200, [KEY[-1], 'a', 'b']))
+                self.assertEqual(self.headers['X-Router-Account'], 'Key b')
+                self.send('deepseek', messages=chat)
+                self.assertEqual(self.used()[-1], 'b')
+        self.requests.clear()
+        self.answers = [(401, {})]
+        self.assertEqual((self.send('deepseek', messages=[{'role': 'user', 'content': 'x'}])[0], len(self.requests)), (401, 1))
+        self.answers = [(402, {'error': {'message': 'Insufficient Balance'}})] * 3
+        status, data = self.send('deepseek', messages=[{'role': 'user', 'content': 'y'}])
+        self.assertEqual((status, json.loads(data)['error']['message']), (402, 'Insufficient Balance'))
+
+    def test_deepseek_accounts_can_be_selected_and_removed(self):
+        self.paid('a')
+        accounts = lambda: next(x for x in r.list_providers() if x['id'] == 'deepseek')['accounts']
+        self.assertEqual(accounts(), {'selected': 'main', 'items': [{'id': 'main', 'title': 'Default'}, {'id': 'a', 'title': 'Key a'}]})
+        r.select_provider_account('deepseek', 'a')
+        self.send('deepseek')
+        self.assertEqual(self.used()[-1], 'a')
+        r.select_provider_account('deepseek', 'main')
+        self.send('deepseek', messages=[{'role': 'user', 'content': 'new'}])
+        self.assertEqual(self.used()[-1], KEY[-1])
+        r.remove_key('deepseek')
+        self.assertEqual(accounts(), {'selected': 'a', 'items': [{'id': 'a', 'title': 'Key a'}]})
+
+    def test_overload_on_several_accounts_shares_one_time_limit(self):
+        begun = []
+        build = r.Retries
+        with patch.object(r, 'Retries', side_effect=lambda delays, begin=None: begun.append(begin) or build(delays, begin)):
+            self.answers = [LIMIT]
+            self.send('vaaya', 'paid')
+        self.assertEqual(len(begun), 2)
+        self.assertTrue(begun[0] and begun[0] == begun[1])
 
     def test_accounts_come_before_another_company(self):
         r.set_failover({'enabled': True, 'chain': [['nvidia', 'n']]})

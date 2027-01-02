@@ -70,7 +70,7 @@ class AccountTests(StateTests):
         with self.assertRaises(ValueError):
             r.select_provider_account('munito', 'nope')
         with self.assertRaises(ValueError):
-            self.add('x', 'k', 'kimi')
+            self.add('x', 'k', 'unknown')
 
     def test_removing_the_last_account_removes_its_models(self):
         first, second = self.add('One', 'k1'), self.add('Two', 'k2')
@@ -92,7 +92,7 @@ class AccountTests(StateTests):
         r.update_config(lambda c: c.update(deepseek_key='sk-123456789'))
         rows = {(x['provider'], x['account']): (x['hint'], x['also']) for x in r.key_hints()}
         self.assertEqual(rows, {('munito', first): ('sk-test-…abcd', [r.API_PROVIDERS['kilo'].label]), ('kilo', third): ('sk-test-…abcd', [r.API_PROVIDERS['munito'].label]),
-            ('vaaya', second): ('…', []), ('deepseek', ''): ('…6789', [])})
+            ('vaaya', second): ('…', []), ('deepseek', 'main'): ('…6789', [])})
 
     def test_keys_are_not_in_the_state(self):
         self.add('One', KEY)
