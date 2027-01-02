@@ -7,6 +7,11 @@ import router as r
 
 
 class DisconnectTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(r, 'RETRY_DELAYS', ())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def handler(self):
         h = object.__new__(r.Handler)
         h.headers = {'Authorization': 'Bearer token', 'Content-Length': '2'}

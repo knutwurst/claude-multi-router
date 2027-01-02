@@ -78,7 +78,7 @@ class ProviderRequestTests(StateTests):
             request.full_url = request.full_url.replace(origin, self.origin, 1)
             return send(provider, origin, request, timeout)
 
-        for patcher in (patch.object(r, 'RETRY_DELAYS', ()), patch.object(r, 'api_open', side_effect=local), patch.object(r, 'GUARD', cache_guard.CacheGuard()),
+        for patcher in (patch.object(r, 'RETRY_DELAYS', ()), patch.object(r, 'SPARSE_DELAYS', ()), patch.object(r, 'api_open', side_effect=local), patch.object(r, 'GUARD', cache_guard.CacheGuard()),
                         patch.object(r, 'api_target', side_effect=lambda provider, c: (r.api_origin(provider, c), self.key)),
                         patch.object(r, 'has_key', return_value=True)):
             patcher.start()
@@ -116,9 +116,10 @@ class RetryTests(ProviderRequestTests):
 
     def setUp(self):
         super().setUp()
-        patcher = patch.object(r, 'RETRY_DELAYS', (0, 0, 0))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name, value in (('RETRY_DELAYS', (0.01,)), ('SPARSE_DELAYS', (0.01,))):
+            patcher = patch.object(r, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_overloaded_model_is_asked_again(self):
         upstream = (429, {'error': {'message': 'Provider returned error', 'metadata': {'raw': 'm is temporarily rate-limited upstream.'}}})
@@ -129,19 +130,75 @@ class RetryTests(ProviderRequestTests):
                 self.assertEqual((self.send(provider)[0], len(self.requests)), (200, 3))
 
     def test_attempts_end_without_a_pause_for_the_next_message(self):
-        self.answers = [self.BUSY] * 4
-        status, data = self.send()
-        self.assertEqual((status, len(self.requests)), (503, 4))
-        self.assertIn('after 4 attempts', json.loads(data)['error']['message'])
+        self.answers = [self.BUSY] * 99
+        with patch.object(r, 'RETRY_SECONDS', 0.2):
+            status, data = self.send()
+        self.assertEqual(status, 503)
+        self.assertGreater(len(self.requests), 2)
+        self.assertIn(f'after {len(self.requests)} attempts', json.loads(data)['error']['message'])
+        self.answers = []
         self.assertEqual(self.send()[0], 200)
 
+    def test_pauses_grow_and_the_last_one_repeats(self):
+        with patch.object(r.time, 'monotonic', side_effect=lambda: clock[0]):
+            for delays, least in (((1, 2, 4, 6, 8, 10), 20), ((2, 5, 10, 20, 30, 40), 8)):
+                clock = [0]
+                retries = r.Retries(delays)
+                while True:
+                    retries.attempts += 1
+                    pause = retries.pause()
+                    if pause is None:
+                        break
+                    clock[0] += pause
+                self.assertEqual(retries.attempts, least)
+                self.assertLess(clock[0], r.RETRY_SECONDS)
+
+    def test_broken_connection_and_empty_stream_are_repeated(self):
+        event = {'Content-Type': 'text/event-stream'}
+        start = sse({'type': 'message_start', 'message': dict(ANSWER, content=[])})
+        failed = sse({'type': 'error', 'error': {'type': 'overloaded_error', 'message': 'busy'}})
+        self.answers = [(200, b'', event), (200, start, event), (200, start + failed, event), (500, {})]
+        status, data = self.send(stream=True)
+        self.assertEqual((status, len(self.requests)), (200, 5))
+        self.assertEqual(data.count(b'message_start'), 1)
+        self.assertIn(b'message_stop', data)
+        for error in (TimeoutError('slow'), urllib.error.URLError('refused'), http.client.RemoteDisconnected('gone')):
+            with self.subTest(error=error):
+                send, failures = r.api_open, [error, error]
+                with patch.object(r, 'api_open', side_effect=lambda *a, **k: (_ for _ in ()).throw(failures.pop()) if failures else send(*a, **k)):
+                    self.assertEqual(self.send()[0], 200)
+
+    def test_lasting_breaks_end_after_few_attempts(self):
+        self.answers = [(500, {})] * 99
+        self.assertEqual((self.send()[0], len(self.requests)), (500, r.BROKEN_ATTEMPTS))
+
+    def test_stream_that_breaks_after_content_is_not_repeated(self):
+        text = {'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text', 'text': ''}}
+        self.answers = [(200, sse({'type': 'message_start', 'message': dict(ANSWER, content=[])}, text), {'Content-Type': 'text/event-stream'})]
+        self.assertIn(b'content_block_start', self.send(stream=True)[1])
+        self.assertEqual(len(self.requests), 1)
+
     def test_limits_and_other_errors_are_not_repeated(self):
-        for answer in ((429, {'error': {'message': 'Rate limit exceeded: free-models-per-day'}}), (503, {}, {'Retry-After': '300'}), (400, {}), (401, {}), (500, {})):
+        for answer in ((429, {'error': {'message': 'Rate limit exceeded: free-models-per-day'}}), (503, {}, {'Retry-After': '300'}), (400, {}), (401, {})):
             with self.subTest(answer=answer):
                 r.ledger().forget('vaaya')
                 self.requests.clear()
                 self.answers = [answer]
                 self.assertEqual((self.send()[0], len(self.requests)), (answer[0], 1))
+
+    def test_used_up_account_quota_names_the_reason(self):
+        r.update_config(lambda c: c.update(free_only={'kilo': False}))
+        self.answers = [(429, {'error': 'Rate limit exceeded', 'message': 'Free model usage limit reached, not overloaded.'}, {'X-Should-Retry': 'false'})]
+        status, data = self.send('kilo')
+        self.assertEqual((status, len(self.requests)), (429, 1))
+        self.assertEqual(json.loads(data)['error']['message'], 'Kilo AI Gateway: Free model usage limit reached, not overloaded.')
+
+    def test_services_with_a_request_limit_get_fewer_attempts(self):
+        with patch.object(r, 'RETRY_DELAYS', ()):
+            r.update_config(lambda c: c.update(free_only={'kilo': False, 'nvidia': False}))
+            for provider, status in (('kilo', 200), ('nvidia', 503)):
+                self.answers = [self.BUSY]
+                self.assertEqual(self.send(provider)[0], status)
 
     def test_fallback_order_switches_at_once(self):
         r.set_failover({'enabled': True, 'chain': [['nvidia', 'n']]})
@@ -150,7 +207,7 @@ class RetryTests(ProviderRequestTests):
 
     def test_cancelled_chat_stops_the_attempts(self):
         self.answers = [self.BUSY] * 4
-        with patch.object(r, 'RETRY_DELAYS', (0.1, 0.1, 0.1)), patch.object(r, 'client_left', return_value=True):
+        with patch.object(r, 'RETRY_DELAYS', (0.1,)), patch.object(r, 'client_left', return_value=True):
             self.assertEqual(self.send()[0], 502)
         self.assertEqual(len(self.requests), 1)
 

@@ -2,7 +2,7 @@ import re,os,json,secrets,select,socket,sys,shutil,tempfile,subprocess,hmac,uuid
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-import urllib.request,urllib.error,urllib.parse
+import http.client,urllib.request,urllib.error,urllib.parse
 from sessions import CATALOGS,CODEX_CONFIG,CODEX_INSTRUCTIONS,REPAIR,SESSIONS,BadReply,RequestTooLarge,SessionUnavailable,TurnFailed,Thread,ClaudeThread,digest,image_files,parse_object,strip
 from cache_guard import CacheGuard,CacheIgnored
 import credentials
@@ -1667,7 +1667,9 @@ def chat_key(d):
     user=d.get('metadata').get('user_id') if isinstance(d.get('metadata'),dict) else None
     return digest([user,strip((d.get('messages') or [None])[0])])
 def error_body(data,status,hidden=()):
-    try:value=json.loads(data);value=value.get('error',value) if isinstance(value,dict) else value
+    try:
+        value=json.loads(data)
+        if isinstance(value,dict) and not (isinstance(value.get('error'),str) and value.get('message')):value=value.get('error',value)
     except ValueError:value=None
     message=value.get('message') or value.get('code') if isinstance(value,dict) else value
     message=message if isinstance(message,str) and message else f'The service returned HTTP {status}.'
@@ -1681,16 +1683,45 @@ class ProviderRefusal(Exception):
 CHAT_ONLY=set()
 def names_missing_messages_api(data):
     return re.search(r"(not|n't) (support|available)[^.]{0,40}(messages api|/messages)",data.decode(errors='replace'),re.I) is not None
-# Seconds between attempts while a model is overloaded. The chat waits up to 45 seconds plus the time of the attempts.
-RETRY_DELAYS=(1,2,4,8,15,15)
+# Seconds between attempts while a model is overloaded. The last pause repeats until RETRY_SECONDS are over.
+RETRY_DELAYS=(1,2,4,6,8,10)
+# A failed attempt can count toward the request limit of an account, so these services get fewer attempts over the same time.
+SPARSE_DELAYS=(2,5,10,20,30,40)
+RETRY_SECONDS=170
+# Broken connections, HTTP 500 and answers that end at once can have a lasting cause, so they get fewer attempts.
+BROKEN_ATTEMPTS=5
 def retry_wait(status,headers,data):
     """Returns how long an overloaded service asks to wait (0 without a number), or None if a new attempt does not help."""
-    if status not in (429,502,503,529):return None
+    if str((headers or {}).get('X-Should-Retry')).lower()=='false':return None
+    if status not in (408,429,500,502,503,504,520,522,524,529):return None
     # HTTP 429 also means a used up limit of the account. Only wording about the model itself counts as overload.
     if status==429 and not re.search(r'rate-limited upstream|overloaded|high demand|at capacity',data.decode(errors='replace'),re.I):return None
-    try:wait=math.ceil(float((headers or {}).get('Retry-After') or 0))
-    except (ValueError,OverflowError):wait=0
-    return max(0,wait) if wait<=max(RETRY_DELAYS,default=0) else None
+    try:return max(0,math.ceil(float((headers or {}).get('Retry-After') or 0)))
+    except (ValueError,OverflowError):return 0
+class Retries:
+    """Decides if and when the Router asks a service again during one request."""
+    def __init__(self,delays):self.delays=delays;self.end=time.monotonic()+RETRY_SECONDS;self.attempts=self.broken=0
+    def pause(self,wait=0,broken=False):
+        """Returns the seconds until the next attempt, or None if the Router should give up."""
+        self.broken+=broken
+        if not self.delays or broken and self.broken>=BROKEN_ATTEMPTS:return None
+        wait=max(wait,self.delays[min(self.attempts,len(self.delays))-1])
+        return wait if time.monotonic()+wait<self.end else None
+class StartedStream:
+    """Reads a stream up to its first content, so the Router can still repeat a request that breaks before that."""
+    def __init__(self,tap):
+        self.tap=tap;self.held=[];self.error=None;seen=b'';size=0
+        try:
+            while size<65536 and b'content_block_start' not in seen and not tap.message_stopped and not tap.stream_error:
+                data=tap.read1(8192)
+                if not data:break
+                self.held.append(data);size+=len(data);seen=seen[-32:]+data
+        except (OSError,http.client.HTTPException) as ex:self.error=ex
+        self.broken=self.error is not None or size<65536 and b'content_block_start' not in seen and not tap.message_stopped
+    def read1(self,n):
+        if self.held:return self.held.pop(0)
+        if self.error:raise self.error
+        return self.tap.read1(n)
 def client_left(connection):
     try:return bool(select.select([connection],[],[],0)[0]) and connection.recv(1,socket.MSG_PEEK)==b''
     except (OSError,ValueError):return True
@@ -1879,24 +1910,35 @@ class Handler(BaseHTTPRequestHandler):
                 wait=max(1,math.ceil(end-now))
                 raise ProviderRefusal(429,error_body(json.dumps({'error':{'message':f'{spec.label} refused {model} because of a limit. Try again in {wait_text(wait)}.'}}),429),{'Retry-After':str(wait)})
             ledger().start(scope,limited,now,free)
-        res=None;settings=failover_settings(c);attempts=0;overloaded=False
+        res=None;settings=failover_settings(c);overloaded=False
         # With a fallback order, the next model answers at once instead.
-        delays=() if settings['enabled'] and settings['chain'] else RETRY_DELAYS
+        retries=Retries(() if settings['enabled'] and settings['chain'] else SPARSE_DELAYS if spec.request_quota or any(x.kind=='requests' and x.window=='day' for x in spec.limits) else RETRY_DELAYS)
         def attempt(spec):
-            nonlocal attempts,overloaded
+            nonlocal overloaded
             while True:
-                attempts+=1
-                try:return api_open(provider,origin,build(spec),timeout=240),None,b''
+                retries.attempts+=1;answer=None
+                try:
+                    answer=api_open(provider,origin,build(spec),timeout=240);tap=None
+                    if 'event-stream' in answer.headers.get('Content-Type',''):
+                        source=HiddenKey(answer,key) if spec.keychain else answer
+                        tap=_UsageTap(openai_chat.ChatStream(source,model) if spec.adapter=='openai_chat' else source);tap.start=StartedStream(tap)
+                    pause=retries.pause(broken=True) if tap and tap.start.broken else None
+                    if pause is None:return (answer,tap),None,b''
+                    answer.close()
                 except urllib.error.HTTPError as ex:
                     data=ex.read() if spec.keychain else b'';wait=retry_wait(ex.code,ex.headers,data)
-                    overloaded=wait is not None and bool(delays)
-                    if not overloaded or attempts>len(delays):
+                    overloaded=wait is not None and bool(retries.delays);pause=None if wait is None else retries.pause(wait,ex.code==500)
+                    if pause is None:
+                        if overloaded and wait>RETRY_SECONDS:overloaded=False
                         if not spec.keychain:raise
                         return None,ex,data
-                end=time.time()+max(wait,delays[attempts-1])
-                while time.time()<end:
+                except (OSError,http.client.HTTPException):
+                    pause=retries.pause(broken=True)
+                    if pause is None:raise
+                end=time.monotonic()+pause
+                while time.monotonic()<end:
                     if client_left(self.connection):raise ConnectionError('The chat cancelled the request.')
-                    time.sleep(min(0.5,max(0,end-time.time())))
+                    time.sleep(min(0.5,max(0,end-time.monotonic())))
                 if spec.keychain:ledger().start(scope,limited,time.time(),free)
         res,failed,data=attempt(spec)
         if res is None and switchable:
@@ -1918,15 +1960,15 @@ class Handler(BaseHTTPRequestHandler):
                 now=time.time();end=ledger().refused(scope,limited,status,dict(ex.headers or {}),data,spec.limits,now)
                 headers={'Retry-After':str(max(1,math.ceil(end-now)))}
             body=error_body(data,status,(key,))
-            if overloaded:body['error']['message']=f"{spec.label}: {model} is overloaded and did not answer after {attempts} attempts. Send the message again or choose another model."
+            if overloaded:body['error']['message']=f"{spec.label}: {model} is overloaded and did not answer after {retries.attempts} attempts. Send the message again or choose another model."
+            elif headers and str(ex.headers.get('X-Should-Retry')).lower()=='false':body['error']['message']=f"{spec.label}: {body['error']['message']}"
             elif headers:body['error']['message']=f"{spec.label}: {body['error']['message'].rstrip('.')}. Try again in {wait_text(int(headers['Retry-After']))}."
             raise ProviderRefusal(status,body,headers) from None
+        res,tap=res
         with res:
             mime=res.headers.get('Content-Type','application/json');chat=spec.adapter=='openai_chat'
-            if 'event-stream' in mime:
-                source=HiddenKey(res,key) if spec.keychain else res
-                tap=_UsageTap(openai_chat.ChatStream(source,model) if chat else source)
-                try:self.reply(200,tap,mime)
+            if tap:
+                try:self.reply(200,tap.start,mime)
                 finally:
                     seen.append(tap.usage)
                     if spec.keychain:ledger().finish(scope,limited,tap.usage,dict(res.headers),time.time(),free)
