@@ -112,7 +112,7 @@ async function changeService($: EngineInterface, service: string, fallback: stri
   await remember($, models, preferences)
   const last = await lastChoice($, service).catch(() => undefined)
   const known = last && models.some(row => row.name === last.model && serviceOf(row.displayName ?? row.name).service === service)
-  await change($, { ...(known ? { model: last.model, fullEffort: last.effort } : { model: fallback }), enabled: preferences.enabled }, owner)
+  await change($, { ...(known ? { model: last.model, fullEffort: last.effort } : { model: fallback }) }, owner)
 }
 
 async function change($: EngineInterface, patch: Partial<Preferences>, owner: string) {
@@ -273,7 +273,7 @@ export const register: Register = on => {
     return renderUI($, e, state, {
       setMode: value => change($, value === 'never' ? { enabled: false } : { enabled: true, mode: value }, owner),
       setService: (service, fallback) => changeService($, service, fallback, owner),
-      setModel: model => change($, { model, enabled: state.preferences.enabled }, owner),
+      setModel: model => change($, { model }, owner),
       setEffort: effort => change($, { fullEffort: effort === 'default' ? undefined : effort as Thinking }, owner),
       toggleFavorite: async () => {
         const { preferences: { model, fullEffort } } = await getChat($, 'cached')
@@ -282,7 +282,7 @@ export const register: Register = on => {
         catch (error) { return notice($, message(error)) }
         await syncFavorites($)
       },
-      setFavorite: ({ model, effort }) => change($, { model, fullEffort: effort, enabled: state.preferences.enabled }, owner),
+      setFavorite: ({ model, effort }) => change($, { model, fullEffort: effort }, owner),
       setOpenMenu: async openMenu => {
         if (await $.session.id() !== owner) return
         const openingModel = openMenu?.key === 'model' && (await readView($)).openMenu?.key !== 'model'

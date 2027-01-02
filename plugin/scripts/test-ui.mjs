@@ -51,7 +51,7 @@ try {
   const keys = ['service', 'model', 'reasoning-effort']
   for (const state of states) for (const columns of [30, 45, 60, 84, 140]) for (const isDraft of [true, false]) {
     const tree = isDraft ? draftAt(state, columns) : render(state, {}, 'desktop', columns)
-    assert.equal(tree.children.length, 1, 'the bar has no extra rows')
+    assert.equal(tree.children.length, state.model && !state.enabled ? 2 : 1, 'only Off adds a row')
     assert.deepEqual(named(tree, 'Select').map(node => node.props.key), isDraft ? [] : keys, 'only a running chat draws Select')
     assert.ok(named(tree, 'Button').every(node => named(node, 'Svg').length === 0), 'the app drops pictures inside buttons before the first message')
     assert.deepEqual(named(tree, 'Button').map(node => node.props.key), [...isDraft ? keys : [], ...state.model ? ['favorite'] : [], 'mode-never', 'mode-subagent', 'mode-full'])
@@ -119,7 +119,8 @@ try {
   assert.equal(dot({ isConnected: true }), 'Router connected')
   assert.equal(dot({ isConnected: false }), 'Router not reachable')
   assert.equal(render(base, { connectionIssue: 'Gateway is down.' }).children.length, 2, 'errors stay visible')
-  assert.equal(render({ ...base, enabled: false }, { connectionIssue: 'Gateway is down.' }).children.length, 1)
+  assert.equal(words(render({ ...base, enabled: false }, { connectionIssue: 'Gateway is down.' }).children[1]), 'The Router is off. Claude answers in this chat.')
+  assert.equal(render(unset).children.length, 1, 'no note before the first choice')
   for (const state of states) assert.equal(named(render(state, {}, 'terminal'), 'Svg').length, 0)
   const terminal = render(base, {}, 'terminal')
   assert.equal(named(terminal, 'Select').length, 0, 'terminal keeps the custom picker')
@@ -261,6 +262,21 @@ export const update = async (_, one, change) => { states.set(one, change(await r
   assert.deepEqual(await setting('four'), subagent, 'a used chat keeps its own setting')
   await getChat(host, 'pin')
   assert.deepEqual(await setting('seven'), { ...subagent, enabled: false }, 'using an older chat does not change the last setting')
+  for (const [menu, value] of [['service', 'Kimi'], ['model', 'astra'], ['favorites', 'kimi-pro']]) {
+    await setting(`off-${menu}`)
+    if (menu === 'model') await pick('service', 'Codex with Pool')
+    if (menu === 'favorites') { await pick('service', 'Kimi'); await pick('model', 'kimi-pro'); await star(); await pick('service', 'Codex with Pool') }
+    await mode('never')
+    await pick(menu, value)
+    const { preferences: { enabled, mode: picked } } = await getChat(host)
+    assert.deepEqual([enabled, picked], [true, 'full'], `choosing a ${menu} turns the Router on`)
+  }
+  await star()
+  await setting('reset')
+  await pick('service', 'Codex with Pool')
+  await pick('model', 'astra')
+  await pick('reasoning-effort', 'low')
+  await mode('never')
   transcript = undefined
   assert.deepEqual(await setting('starting'), initial)
   transcript = []

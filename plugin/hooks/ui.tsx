@@ -7,6 +7,7 @@ import { fitBar } from './fit'
 import { pickerMenu } from './menu'
 import type { Menu } from './menu'
 
+const OFF = 'The Router is off. Claude answers in this chat.'
 const HELD_OFF = 'Claude responded instead of the Router. Check the plugin permission in managed settings.'
 
 type UIActions = {
@@ -113,6 +114,7 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   const favoriteSelect = (title: string) => <Select key="favorites" value="" onSelect={favoriteMenu.onSelect}
     options={[{ value: '', label: title }, ...favoriteMenu.options.map(one => ({ ...one, label: one.value === value ? `✓ ${one.label}` : one.label }))]} />
   const messages = [
+    mode === 'off' && value ? <Text key="off" color="inactive">{OFF}</Text> : null,
     heldOff ? <Text key="held-off" color="warning">{HELD_OFF}</Text> : null,
     notice ? <Text key="notice" color="warning">{notice}</Text> : null
   ]
