@@ -253,6 +253,14 @@ class AccountSwitchTests(ProviderRequestTests):
         status, data = self.send('deepseek', messages=[{'role': 'user', 'content': 'y'}])
         self.assertEqual((status, json.loads(data)['error']['message']), (402, 'Insufficient Balance'))
 
+    def test_deepseek_switches_back_to_its_first_key(self):
+        self.paid('a')
+        r.select_provider_account('deepseek', 'a')
+        r.rename_provider_account('deepseek', 'main', {'title': 'Private'})
+        self.answers = [(429, {})]
+        self.assertEqual((self.send('deepseek')[0], self.used()), (200, ['a', KEY[-1]]))
+        self.assertEqual(self.headers['X-Router-Account'], 'Private')
+
     def test_deepseek_accounts_can_be_selected_and_removed(self):
         self.paid('a')
         accounts = lambda: next(x for x in r.list_providers() if x['id'] == 'deepseek')['accounts']

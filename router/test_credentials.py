@@ -59,9 +59,10 @@ class AccountTests(StateTests):
 
     def test_accounts_are_selected_by_the_user(self):
         first, second = self.add('One', 'k1'), self.add('Two', 'k2')
-        self.assertEqual(r.api_target('munito', r.config()), ('https://api.eu.munito.ai', 'k2'))
+        self.assertEqual(r.api_target('munito', r.config()), ('https://api.eu.munito.ai', 'k1'))
+        r.select_provider_account('munito', second)
+        self.assertEqual(r.api_target('munito', r.config())[1], 'k2')
         r.select_provider_account('munito', first)
-        self.assertEqual(r.api_target('munito', r.config())[1], 'k1')
         r.remove_provider_account('munito', first)
         self.assertEqual(r.api_target('munito', r.config())[1], 'k2')
         r.remove_provider_account('munito', second)
@@ -121,6 +122,35 @@ class AccountTests(StateTests):
         self.assertEqual(list(self.keys.values()), ['k2'])
         self.assertEqual(r.config()['provider_accounts']['vaaya']['items'][0]['title'], 'Default')
 
+    def test_new_account_takes_over_only_without_a_usable_one(self):
+        first = self.add('One', 'k1')
+        r.save_provider_paths({'munito_endpoint': 'https://proxy.example'})
+        second = self.add('Two', 'k2')
+        self.assertEqual(r.config()['provider_accounts']['munito']['selected'], second)
+        r.update_config(lambda c: c.update(deepseek_key='main-key'))
+        self.add('Two', 'k3', 'deepseek')
+        self.assertEqual(r.api_target('deepseek', r.config())[1], 'main-key')
+        self.add('Only', 'k4', 'kimi')
+        self.assertEqual(r.api_target('kimi', r.config())[1], 'k4')
+
+    def test_every_service_can_rename_its_accounts(self):
+        r.update_config(lambda c: c.update(deepseek_key='main-key', kimi_key='main-key'))
+        for provider in r.API_PROVIDERS:
+            with self.subTest(provider=provider):
+                first, second = self.add('One', 'k1', provider), self.add('Two', 'k2', provider)
+                before, keys = r.api_target(provider, r.config()), dict(self.keys)
+                ids = [x['id'] for x in r._account_list(provider, r.config())['items']]
+                self.assertEqual(ids[-2:], [first, second])
+                for account in ids:
+                    r.rename_provider_account(provider, account, {'title': ' New ' + account + ' '})
+                self.assertEqual([x['title'] for x in r._account_list(provider, r.config())['items']], ['New ' + x for x in ids])
+                self.assertEqual((r.api_target(provider, r.config()), self.keys), (before, keys))
+                for account, title in (('nope', 'x'), (first, ' '), (first, 'x' * 41), (first, None)):
+                    self.assertRaises(ValueError, r.rename_provider_account, provider, account, {'title': title})
+        r.remove_key('deepseek')
+        r.update_config(lambda c: c.update(deepseek_key='other'))
+        self.assertEqual(r._account_list('deepseek', r.config())['items'][0]['title'], 'Default')
+
     def test_change_key_of_one_account(self):
         first = self.add('One', 'k1', 'vaaya')
         second = self.add('Two', 'k2', 'vaaya')
@@ -129,7 +159,7 @@ class AccountTests(StateTests):
             r.set_account_key('vaaya', first, {'key': ' k3 '})
         self.assertEqual(sorted(self.keys.values()), ['k2', 'k3'])
         rows = r.config()['provider_accounts']['vaaya']
-        self.assertEqual(([x['title'] for x in rows['items']], rows['selected']), (['One', 'Two'], second))
+        self.assertEqual(([x['title'] for x in rows['items']], rows['selected']), (['One', 'Two'], first))
         # The new key can belong to another account with other limits and a balance.
         self.assertEqual(r.config()['unfunded']['vaaya'], [second])
         ledger.return_value.forget.assert_called_once_with('vaaya/' + first)

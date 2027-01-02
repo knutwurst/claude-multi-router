@@ -411,8 +411,11 @@ def limit_scope(provider,c):
 # DeepSeek and Kimi keep their first key in config.json. It acts as an account with this ID, further accounts are in the Keychain.
 MAIN_ACCOUNT='main'
 def provider_accounts(provider,c):
-    items=((c.get('provider_accounts') or {}).get(provider) or {}).get('items',[]);spec=API_PROVIDERS[provider];origin=api_origin(provider,c)
-    return items if spec.keychain or not _config_key(provider,origin,c) else [{'id':MAIN_ACCOUNT,'title':'Default','origin':origin},*items]
+    rows=(c.get('provider_accounts') or {}).get(provider) or {};items=rows.get('items',[]);spec=API_PROVIDERS[provider];origin=api_origin(provider,c)
+    return items if spec.keychain or not _config_key(provider,origin,c) else [{'id':MAIN_ACCOUNT,'title':rows.get('main_title') or 'Default','origin':origin},*items]
+def account_title(provider,c):
+    account=provider_account(provider,c) or next((x for x in provider_accounts(provider,c) if x['id']==MAIN_ACCOUNT),None)
+    return account['title'] if account else None
 def _config_key(provider,origin,c):
     return (c.get(provider+'_key') or '' if origin==API_PROVIDERS[provider].endpoint else (c.get(provider+'_endpoint_keys') or {}).get(origin) or '').strip()
 def account_switch_on(provider,c):return (c.get('account_switch') or {}).get(provider) is True
@@ -635,17 +638,31 @@ def _keychain_provider(provider):
     if provider not in API_PROVIDERS or not API_PROVIDERS[provider].keychain:raise ValueError('This service has no separate accounts.')
 def _api_provider(provider):
     if provider not in API_PROVIDERS:raise ValueError('Unknown API service.')
-def add_provider_account(provider,data):
-    _api_provider(provider)
-    title,key=(data.get('title'),data.get('key')) if isinstance(data,dict) else (None,None)
+def _valid_title(data):
+    title=data.get('title') if isinstance(data,dict) else None
     title=title.strip() if isinstance(title,str) else ''
     if not 1<=len(title)<=40 or not title.isprintable():raise ValueError('Enter an account name with 1 to 40 characters.')
+    return title
+def rename_provider_account(provider,account,data):
+    _api_provider(provider);title=_valid_title(data)
+    def change(c):
+        if account not in [x['id'] for x in provider_accounts(provider,c)]:raise ValueError('Unknown account.')
+        rows=c.setdefault('provider_accounts',{}).setdefault(provider,{'items':[]})
+        if account==MAIN_ACCOUNT:rows['main_title']=title
+        else:rows['items']=[dict(x,title=title) if x['id']==account else x for x in rows['items']]
+    update_config(change)
+    return {'id':account,'title':title}
+def add_provider_account(provider,data):
+    _api_provider(provider);title=_valid_title(data);key=data.get('key')
     if not isinstance(key,str) or not key.strip():raise ValueError('Enter the API key.')
     account={'id':secrets.token_hex(4),'title':title,'origin':api_origin(provider,config())}
     credentials.save(_key_name(provider,account),key.strip())
     def change(c):
         rows=c.setdefault('provider_accounts',{}).setdefault(provider,{'items':[]})
-        rows['items'].append(account);rows['selected']=account['id']
+        # A running chat may use the current account, so the new one only takes over if there is no usable account.
+        current=provider_account(provider,c);usable=current and current['origin']==account['origin'] or not API_PROVIDERS[provider].keychain and _config_key(provider,account['origin'],c)
+        rows['items'].append(account)
+        if not usable:rows['selected']=account['id']
     update_config(change)
     return {'id':account['id']}
 def set_account_key(provider,account,data):
@@ -700,7 +717,7 @@ def remove_key(provider):
     if provider not in API_PROVIDERS or API_PROVIDERS[provider].keychain:raise ValueError('Remove the accounts of this service instead.')
     def change(c):
         for key in ('_key','_endpoint_keys'):c.pop(provider+key,None)
-        rows=(c.get('provider_accounts') or {}).get(provider) or {}
+        rows=(c.get('provider_accounts') or {}).get(provider) or {};rows.pop('main_title',None)
         if not rows.get('items'):_forget_models(c,provider)
         elif rows.get('selected') not in [x['id'] for x in rows['items']]:rows['selected']=rows['items'][0]['id']
     update_config(change);ledger().forget(provider)
@@ -1903,7 +1920,7 @@ class Handler(BaseHTTPRequestHandler):
         chat=(chat_key(body),'account');origin=(limit_scope(provider,c),model);sticky=AFFINITY.get(chat,origin,time.time())
         options.sort(key=lambda x:(limit_scope(provider,x),model)!=sticky);first=None;self._begun=time.monotonic()
         for option in options:
-            account=provider_account(provider,option);self._account=account['title'] if option is not c else None
+            self._account=account_title(provider,option) if option is not c else None
             try:self._send(provider,model,body,effort,seen,strict,option)
             except urllib.error.HTTPError as ex:
                 # DeepSeek and Kimi: HTTP 402 means an empty balance.
@@ -2167,6 +2184,7 @@ if __name__=='__main__':
     elif sys.argv[1]=='key-hints':print(json.dumps(key_hints()))
     elif sys.argv[1]=='provider-enabled' and len(sys.argv)==4 and sys.argv[3] in ('on','off'):print(json.dumps(set_provider_enabled(sys.argv[2],sys.argv[3]=='on')))
     elif sys.argv[1]=='provider-key-remove' and len(sys.argv)==3:print(json.dumps(remove_key(sys.argv[2])))
+    elif sys.argv[1]=='provider-account-rename' and len(sys.argv)==4:print(json.dumps(rename_provider_account(sys.argv[2],sys.argv[3],json.load(sys.stdin))))
     elif sys.argv[1]=='provider-account-key' and len(sys.argv)==4:print(json.dumps(set_account_key(sys.argv[2],sys.argv[3],json.load(sys.stdin))))
     elif sys.argv[1] in ('provider-account-select','provider-account-remove') and len(sys.argv)==4:print(json.dumps((select_provider_account if sys.argv[1]=='provider-account-select' else remove_provider_account)(sys.argv[2],sys.argv[3])))
     elif sys.argv[1]=='active-service':print(active_service())

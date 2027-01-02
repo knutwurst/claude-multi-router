@@ -223,10 +223,28 @@ final class APIProviders: NSObject {
         }
         if !items.isEmpty { items.append(.separator()) }
         items.append(MenuAction("Add account") { [weak self] in self?.addAccount(provider) })
-        if let account = provider.accounts.items.first(where: { $0.id == provider.accounts.selected }) {
-            items.append(MenuAction("Remove \(account.title)") { [weak self] in self?.removeAccount(provider, account) })
+        // Each list names all accounts, so you can change one without putting it in use.
+        func submenu(_ title: String, _ accounts: [Account], _ action: @escaping (Account) -> Void) {
+            guard !accounts.isEmpty else { return }
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let menu = NSMenu()
+            accounts.forEach { account in menu.addItem(MenuAction(account.title) { action(account) }) }
+            item.submenu = menu
+            items.append(item)
         }
+        let all = provider.accounts.items
+        submenu("Rename", all) { [weak self] in self?.renameAccount(provider, $0) }
+        submenu("Change key", all.filter { $0.id != Self.mainAccount }) { [weak self] in self?.changeKey(provider, $0) }
+        submenu("Remove", all) { [weak self] in self?.removeAccount(provider, $0) }
         return items
+    }
+
+    private func renameAccount(_ provider: Provider, _ account: Account) {
+        let title = field("Account name", account.title)
+        form("Rename the \(provider.label) account \(account.title)", detail: "Only the name changes. The key and the limit counts stay.",
+             rows: [("Name", title)], action: "Rename") { [weak self] in
+            self?.run(["provider-account-rename", provider.id, account.id], ["title": title.stringValue], done: "Account renamed.")
+        }
     }
 
     private func removeAccount(_ provider: Provider, _ account: Account) {
@@ -244,7 +262,8 @@ final class APIProviders: NSObject {
              rows: [("Name", title), ("API key", key)], action: "Save key") { [weak self] in
             let value = ["title": title.stringValue, "key": key.stringValue]
             key.stringValue = ""
-            self?.run(["provider-account-add", provider.id], value, done: "Key saved.")
+            let current = provider.accounts.items.first { $0.id == provider.accounts.selected }
+            self?.run(["provider-account-add", provider.id], value, done: "Key saved." + (current.map { " \($0.title) stays in use." } ?? ""))
         }
     }
 
