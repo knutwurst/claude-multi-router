@@ -264,7 +264,7 @@ final class ProviderSettings: NSObject, NSWindowDelegate, NSToolbarDelegate, NST
         for view in body.arrangedSubviews { body.removeArrangedSubview(view); view.removeFromSuperview() }
         inputs.removeAll(); automaticButtons.removeAll(); visibleFields.removeAll()
         let poolMissing = pages[page].title == "Codex Pool" && snapshot != nil && (snapshot?.effective["pool_binary"] ?? nil) == nil
-        row(detail(poolMissing ? "Codex with Pool needs CodexPool, an extra tool that is not public. All other services work without it." : pages[page].note))
+        row(detail(poolMissing ? "Codex Pool needs CodexPool, an extra tool that is not public. All other services work without it." : pages[page].note))
         if showsAPIs {
             row(card([apis.header()] + [apis.address.map { detail($0, path: true) }, apis.note.map { detail($0) }].compactMap { $0 }, spacing: 8))
         }

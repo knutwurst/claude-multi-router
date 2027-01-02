@@ -357,7 +357,7 @@ final class UsageOverview: NSView {
             for row in poolRows.dropFirst() {
                 for key in ["input", "output", "requests", "errors", "measured", "cached", "cache_input", "cache_misses"] { pool[key] = sum(pool[key], row[key]) }
             }
-            pool["name"] = "Codex with Pool"
+            pool["name"] = "Codex Pool"
             rows.removeAll { poolServices.contains($0["name"] as? String ?? "") }
             rows.insert(pool, at: min(index, rows.count))
         }
@@ -617,7 +617,7 @@ final class UsageOverview: NSView {
                 let actual = clean(event["actual_model"] as? String) ?? "unconfirmed"
                 let ms = number(event["duration_ms"]).map { String(format: "%.1f s", Double($0) / 1000) } ?? "—"
                 let failed = (event["error"] as? Bool) == true ? ", failed" : ""
-                let workers = name == "Codex with Pool" ? ", Luna \(text(event["workers_completed"]))/\(text(event["workers_started"]))" : ""
+                let workers = name == "Codex Pool" ? ", Luna \(text(event["workers_completed"]))/\(text(event["workers_started"]))" : ""
                 let tokens = ", in \(text(event["input"])), out \(text(event["output"]))"
                 let cached = cachedText(event).map { ", \($0)" } ?? ""
                 return "\(date): \(actual) (requested: \(req)), \(ms)\(workers)\(tokens)\(cached)\(failed)"

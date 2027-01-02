@@ -2,11 +2,11 @@ import AppKit
 
 /// Reads the running requests that the Router reports, one JSON line for each change: {"kilo": ["model"]}.
 final class ActivityFeed {
-    /// Short requests stay visible for a moment.
-    private static let minimum = 1.2
+    /// A chat runs its tools between two requests. The light stays on across these short gaps.
+    private static let linger = 4.0
     private var buffer = Data()
     private var running: [String: [String]] = [:]
-    private var shown: [String: (models: [String], since: Date)] = [:]
+    private var shown: [String: (models: [String], ended: Date?)] = [:]
     private(set) var live: [String: [String]] = [:]
     var onChange: (([String: [String]]) -> Void)?
 
@@ -23,8 +23,9 @@ final class ActivityFeed {
     func reset() { buffer = Data(); update([:]) }
 
     private func update(_ cards: [String: [String]]) {
+        for card in running.keys where cards[card] == nil { shown[card]?.ended = Date() }
         running = cards
-        for (card, models) in cards { shown[card] = (models, shown[card]?.since ?? Date()) }
+        for (card, models) in cards { shown[card] = (models, nil) }
         publish()
     }
 
@@ -32,7 +33,7 @@ final class ActivityFeed {
         let now = Date()
         var next: Double?
         for (card, state) in shown where running[card] == nil {
-            let rest = Self.minimum - now.timeIntervalSince(state.since)
+            let rest = Self.linger - now.timeIntervalSince(state.ended ?? .distantPast)
             if rest <= 0 { shown[card] = nil } else { next = min(next ?? rest, rest) }
         }
         if let next { DispatchQueue.main.asyncAfter(deadline: .now() + next + 0.02) { [weak self] in self?.publish() } }

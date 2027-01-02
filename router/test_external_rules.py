@@ -20,7 +20,7 @@ class ExternalRulesTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.directory = Path(directory.name)
+        self.directory = Path(directory.name).resolve()
         state = patch.object(r, 'STATE', self.directory)
         state.start()
         self.addCleanup(state.stop)
@@ -92,6 +92,23 @@ class ExternalRulesTests(unittest.TestCase):
                     outbound_request = json.loads(outbound_request.data)
                 expected = 'Host context' if provider == 'claude' else [{'type': 'text', 'text': 'Host context'}, BLOCK]
                 self.assertEqual(outbound_request['system'], expected)
+
+    def test_only_codex_with_pool_may_start_pool_workers(self):
+        prompts = {}
+
+        def session(identity, create, mode, d, schema, prompt, *rest):
+            prompts[mode] = prompt
+            return {'type': 'text', 'text': 'ok'}
+
+        with patch.object(r, 'session_call', side_effect=session), patch.object(r, 'codex_ready', return_value='codex'), \
+             patch.object(r, 'pool_binary', return_value='/Apps/Codex Pool/codex-pool'), patch.object(r, 'pool_root', return_value='/Pool Data'), \
+             patch.object(r, '_codex_env', return_value={}), patch.object(r, 'provider_env', return_value={}), patch.object(r, '_codex_identity', return_value=('codex',)), \
+             patch.object(r, 'worker_limit', return_value=2), patch.object(r, 'hybrid_models', return_value={'models': [], 'selected': ''}):
+            r.codex_request({'messages': []}, 'codex')
+            r.hybrid({'messages': []})
+        self.assertIn('Never start codex-pool', prompts['direct'])
+        self.assertNotIn('Never start codex-pool', prompts['hybrid'])
+        self.assertIn("CODEXPOOL_ROOT='/Pool Data' '/Apps/Codex Pool/codex-pool' exec", prompts['hybrid'])
 
     def test_hybrid_workers_keep_rules_without_tools(self):
         apply = r.with_external_rules

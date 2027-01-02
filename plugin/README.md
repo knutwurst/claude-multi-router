@@ -27,8 +27,8 @@ Click the star in the bar to save the current model as a favorite, and click it 
 
 - WebFetch and server-managed tools do not work in full mode.
 - If a request fails, the plugin reports the error and does not switch to another provider.
-- **Codex** uses your main Codex account. **Codex with Pool** also uses the main account and may hand text-only subtasks to pool workers, up to one per enabled pool account. **Codex Pool** sends the whole request to a pool account. Both need CodexPool, an extra tool that is not public. Without it, the picker leaves them out.
-- "Codex with Pool" can add one worker per enabled pool account to a request. Subagents send their own requests on top.
+- **Codex** uses your main Codex account alone and starts no Pool workers. **Codex with Pool** plans on the main account and hands work to Pool workers. **Codex Pool** sends the whole request to a pool account. Both need CodexPool, an extra tool that is not public. Without it, the picker leaves them out.
+- "Codex with Pool" starts Pool workers in addition to its own requests. Subagents send their own requests on top.
 - If Claude Desktop blocks your input before the plugin runs, the plugin cannot reroute it. I have not tested this with an exhausted Claude limit.
 
 The selected service receives the chat history, project content and tool results in your requests.

@@ -96,13 +96,13 @@ You need macOS 13 or newer and Python 3.9 or newer. If Python is missing, run `x
 | Kimi | An API key from platform.kimi.ai, saved under Settings > Kimi |
 | Other API services | An API key, saved under Settings > API Providers |
 | Ollama | The Ollama app |
-| Codex with Pool | CodexPool, see below |
+| Codex Pool | CodexPool, see below |
 
 GitHub Actions builds each release from the tagged source, and the release notes list the SHA-256 of the zip. Compare it with `shasum -a 256 Claude-Multi-Router-<version>.zip`.
 
-### Codex with Pool
+### Codex Pool
 
-The screenshots show a card called **Codex with Pool**. It needs CodexPool, an extra tool of mine that is not public. Without that tool, the Router hides the card and leaves the pool models out of the list. You can use all other services.
+The app has a card called **Codex Pool**. Older screenshots call it **Codex with Pool**. It needs CodexPool, an extra tool of mine that is not public. Without that tool, the Router hides the card and leaves the pool models out of the list. You can use all other services.
 
 ## Plugin mode or Third-party mode
 
@@ -119,7 +119,7 @@ Use Plugin mode with the plugin for daily work. Use Third-party mode if you want
 
 Use the switch at the top of the app window to change the mode. A click on the menu bar icon opens the Router as a popup. It closes when you click somewhere else or press Escape, and the Router keeps running. The window button next to the gear opens it as a separate window that stays open until you choose **Close**. With the Dock icon turned on, the Router always opens as a window. **Quit Router** stops it. The app asks first and tells you if requests are still running.
 
-While the Router handles a request, blue lights run through the menu bar icon and a green ring pulses around the card of the service. Point at the icon or the card to see the model. If a chat is working and neither of them moves, its requests do not go through the Router. In Plugin mode this is normal for Claude models. The plugin sends Ollama requests to Ollama itself, so the Ollama card lights up for a moment at the end of an answer. With **Reduce motion** turned on in macOS, the blue light and the green ring stand still.
+While the Router handles a request, blue lights run through the menu bar icon and a green ring pulses around the card of the service. Point at the icon or the card to see the model. Services that work at the same time light up together. The light stays on for four seconds after a request, so it does not flicker while a chat runs its tools. If a chat is working and neither of them moves, its requests do not go through the Router. In Plugin mode this is normal for Claude models. The plugin sends Ollama requests to Ollama itself, so the Ollama card lights up for a moment at the end of an answer. With **Reduce motion** turned on in macOS, the blue light and the green ring stand still.
 
 I tested both plugin cases with the Claude Code CLI and local test servers. I have not tested the plugin inside a running Claude Desktop in Third-party mode.
 
@@ -200,7 +200,7 @@ Many free models read text only. The `/router` menu marks models with "reads ima
 
 ## Arrange the cards
 
-The app shows a card for each service you can use: Claude and Codex after sign-in, DeepSeek, Kimi and the other API services with an API key, Ollama and Codex with Pool once you install them. Click the pencil at the top to edit the cards: the red minus hides a card, the green plus shows a hidden one. Click **Done** when you finish. A card you turn on stays visible without a login or key. **Show available services only** returns to the automatic choice.
+The app shows a card for each service you can use: Claude and Codex after sign-in, DeepSeek, Kimi and the other API services with an API key, Ollama and Codex Pool once you install them. Click the pencil at the top to edit the cards: the red minus hides a card, the green plus shows a hidden one. Click **Done** when you finish. A card you turn on stays visible without a login or key. **Show available services only** returns to the automatic choice.
 
 Drag a card to move it, or right-click it and choose **Move back**, **Move forward** or **Hide**. The small gear next to the title and **Edit settings** in the same menu open the settings of that service. Hiding a card changes the dashboard only. To turn off a service, use the switch in its settings or **Select models**.
 
@@ -278,11 +278,15 @@ The gateway supports `POST /v1/messages`. Codex and Claude Code replies arrive i
 
 ### If you have CodexPool
 
-Turn off "Start on main" in CodexPool. **Codex with Pool** runs on your main Codex account. The coordinator can split a request into parallel text-only tasks for `gpt-6-luna` pool workers, at most one per enabled pool account and never more than 16. Simple requests run without workers. When it delegates, the main account handles two calls: the plan and the final answer.
+Turn off "Start on main" in CodexPool. The Codex Pool card covers two services in the model list, and its ring also pulses for workers that a chat starts with `codex-pool`.
+
+**Codex** uses your main account alone. The Router tells it to start no Pool workers, even if your `AGENTS.md` asks for them. You can still ask for the pool in a chat.
+
+**Codex with Pool** plans on your main account and hands the project work to Pool workers. It starts them with `codex-pool exec` through the shell tool of the chat, several at once if the tasks are independent. Codex decides how to split the work, and small steps stay on the main account. For pure text work, the Router can also run text-only tasks on `gpt-6-luna` workers, at most one per enabled pool account and never more than 16.
 
 **Codex Pool** skips the main account and sends the whole request through `codex-pool`. A rotation can send the same request again through another account.
 
-The Codex with Pool card shows the average use across the enabled workers, separately for each limit length. Codex reports percentages without absolute amounts, so every worker counts the same. The reset date is the next one in the group. The Router checks these limits every five minutes, and **Refresh** checks them at once. You need a `codex-pool` version with `status --json`.
+The Codex Pool card shows the average use across the enabled workers, separately for each limit length. Codex reports percentages without absolute amounts, so every worker counts the same. The reset date is the next one in the group. The Router checks these limits every five minutes, and **Refresh** checks them at once. You need a `codex-pool` version with `status --json`.
 
 The Router opens the CodexPool menu bar app when it starts, if your `codex-pool` command belongs to that app. You can turn this off in Settings under **Codex Pool**. Quitting the Router leaves CodexPool open. Pool requests also work while the CodexPool app is closed.
 
