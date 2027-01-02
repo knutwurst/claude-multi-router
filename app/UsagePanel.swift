@@ -434,8 +434,10 @@ final class UsageOverview: NSView {
         for item in limits.prefix(y > 104 ? 1 : 2) {
             guard let label = item["label"] as? String, let total = (item["limit"] as? NSNumber)?.doubleValue, total > 0 else { continue }
             let used = Double(number(item["used"]) ?? 0)
-            let reset = label.hasSuffix("day") ? (item["resetAt"] as? Double).map { ", resets " + clock($0) } ?? "" : ""
-            meterLine(label + reset, "\(format(Int(used))) of \(amount(total))", used / total, loadColor(used / total * 100) ?? .systemBlue, alert: used >= total * 0.9, y: y, in: content)
+            // A day always ends within 24 hours, so the time is enough and leaves room for the source.
+            let reset = label.hasSuffix("day") ? (item["resetAt"] as? Double).map { ", resets " + Date(timeIntervalSince1970: $0).formatted(date: .omitted, time: .shortened) } ?? "" : ""
+            let source = item["counted"] as? Bool == true ? ", counted here" : ""
+            meterLine(label + reset, "\(format(Int(used))) of \(amount(total))\(source)", used / total, loadColor(used / total * 100) ?? .systemBlue, alert: used >= total * 0.9, y: y, in: content)
             y += 26
         }
     }
@@ -448,10 +450,11 @@ final class UsageOverview: NSView {
     private func amount(_ value: Double) -> String { value == value.rounded() ? format(Int(value)) : String(value) }
 
     private func freeTip(_ row: [String: Any]) -> String? {
-        let sources = ["reported": "reported by the service", "documented": "limit from the documentation, use counted on this Mac"]
         var lines = (row["free_limits"] as? [[String: Any]] ?? []).compactMap { item -> String? in
             guard let label = item["label"] as? String, let total = (item["limit"] as? NSNumber)?.doubleValue else { return nil }
-            return "\(label): \(text(item["used"])) of \(amount(total)) (\(sources[item["source"] as? String ?? ""] ?? "counted on this Mac"))"
+            let limit = item["source"] as? String == "reported" ? "limit from the service" : "limit from the documentation"
+            let use = item["counted"] as? Bool == true ? "use counted by the Router" : "use reported by the service, newer requests added by the Router"
+            return "\(label): \(text(item["used"])) of \(amount(total)) (\(limit), \(use))"
         }
         if let model = clean(row["limit_model"] as? String) { lines.insert("Model: \(model)", at: 0) }
         if let cap = number(row["request_cap"]), cap > 0 { lines.append("Largest free request: \(format(cap)) tokens") }

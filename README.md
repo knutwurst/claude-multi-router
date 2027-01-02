@@ -156,7 +156,7 @@ I checked these limits on 2027-01-01. Services change them, so follow the links 
 | [Kilo AI Gateway](https://github.com/Kilo-Org/cloud/blob/main/packages/web-shared/src/lib/vercel-firewall-rules.json) | 300 requests per hour and account for all free models together. Kilo's docs give no number, I took it from their source code on 2027-01-02. |
 | NVIDIA NIM, TokenRouter | No fixed numbers in the Router |
 
-The cards show what the service reports. If it reports nothing, they show the documented limit and the use counted on this Mac. Point at a card to see the source, the largest free request and the context window of the model. A model can have a context of a million tokens while the free plan accepts a fraction of it per request.
+The cards show what the service reports. If it reports nothing, they show the documented limit. "Counted here" marks use that the Router counted itself, so requests from other programs with the same key are missing. **Refresh** asks each service that offers its numbers. Vaaya names the rest only when it refuses a request. Point at a card to see the source, the largest free request and the context window of the model. A model can have a context of a million tokens while the free plan accepts a fraction of it per request.
 
 After a service refuses a request because of a limit, the Router pauses that model for the account in use until the reset time. Select another account to continue at once. Each account has its own counts. Two keys of the same account still share the limit at the service.
 

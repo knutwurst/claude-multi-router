@@ -49,6 +49,7 @@ class LedgerTests(unittest.TestCase):
         message = "This request needs about 57,000 tokens plus room for the answer, and 54,511 of today's free tokens are left. A shorter request may still fit."
         self.assertAlmostEqual(self.refused({'Retry-After': '82692'}, {'code': 'free_daily_limit', 'message': message}), 82692, delta=1)
         self.assertEqual(used(), 145489)
+        self.assertFalse(self.rows('vaaya')['Tokens per day']['counted'])
         self.assertIsNone(self.ledger.cooldown('vaaya', 'm', NOON), 'a shorter request may pass')
         self.ledger.finish('vaaya', 'other', {'input': 400, 'output': 11}, {}, NOON)
         self.assertEqual(used(), 145900)
@@ -56,6 +57,12 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(used(), 200000)
         self.assertIsNotNone(self.ledger.cooldown('vaaya', 'm', NOON))
         self.assertEqual(used(NOON + 86400), 0)
+        self.assertTrue(self.rows('vaaya', NOON + 86400)['Tokens per day']['counted'], 'the Router counts again after the reset')
+
+    def test_a_reported_limit_without_use_stays_counted(self):
+        self.ledger.report('orcarouter', 'm', [{'kind': 'requests', 'window': 'day', 'limit': 50, 'resetAt': NOON + 9}], NOON)
+        row = self.rows('orcarouter')['Requests per day']
+        self.assertEqual((row['source'], row['counted']), ('reported', True))
 
     def test_cooldown_ends(self):
         self.refused({'Retry-After': '30'})

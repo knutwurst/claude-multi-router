@@ -201,7 +201,7 @@ class Ledger:
         rows = []
         for limit in limits:
             entry = _entry(data, provider, '*' if limit.shared else model)
-            used, total, source = _local(entry, limit, now), limit.amount, 'documented'
+            used, total, source, counted = _local(entry, limit, now), limit.amount, 'documented', True
             reset = _day(now, limit.zone)[1] if limit.window == 'day' else None
             reported = entry['reported'].get(limit.kind + '/' + limit.window, {})
             if _number(reported.get('limit')) is not None:
@@ -209,8 +209,8 @@ class Ledger:
                 end, count, at = (_number(reported.get(x)) for x in ('resetAt', 'used', 'at'))
                 if count is not None and end is not None and at is not None and now < end:
                     later = _local(entry, limit, now, at) if limit.window == 'minute' else used - (_number(reported.get('seen')) or 0)
-                    used, reset = count + max(0, later), end
-            rows.append({'label': limit.label, 'used': int(used), 'limit': int(total) if total == int(total) else total, 'resetAt': reset, 'source': source})
+                    used, reset, counted = count + max(0, later), end, False
+            rows.append({'label': limit.label, 'used': int(used), 'limit': int(total) if total == int(total) else total, 'resetAt': reset, 'source': source, 'counted': counted})
         return rows
 
     def forget(self, provider):
