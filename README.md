@@ -3,7 +3,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/popup-dark.png">
-    <img src="docs/images/popup-light.png" alt="The Router popup with usage and limits for Claude, Codex, DeepSeek, Kimi and Ollama" width="760">
+    <img src="docs/images/popup-light.png" alt="The Router popup with usage and limits for Claude, Codex, Codex Pool, DeepSeek, Kilo and Ollama" width="760">
   </picture>
 </p>
 
@@ -49,10 +49,10 @@ The Router runs a small gateway on your Mac. Claude Code sends its requests ther
 
 ## Screenshots
 
-The plugin adds this bar above the prompt in Claude Desktop's Code tab. You pick the service, the model and the reasoning effort, and choose who uses it: nobody, only subagents or the whole chat.
+The plugin adds this bar above the prompt in Claude Desktop's Code tab. You pick the service, the model and the reasoning effort, and choose who uses it: nobody, only subagents or the whole chat. The star saves a model as a favorite.
 
 <p align="center">
-  <img src="docs/images/plugin-bar-desktop.png" alt="The Router bar in Claude Desktop with service, model, effort and the switch Off, Subagents, On" width="778">
+  <img src="docs/images/plugin-bar-desktop.png" alt="The Router bar in Claude Desktop with service, model, effort, favorites and the switch Off, Sub, On" width="778">
 </p>
 
 The accounts and numbers in the pictures below are made up.
@@ -75,7 +75,7 @@ The accounts and numbers in the pictures below are made up.
     <td align="center" width="50%"><img src="docs/images/settings-pool-dark.png" width="420" alt="Codex Pool settings"><br><sub>Codex Pool settings</sub></td>
   </tr>
   <tr>
-    <td align="center" colspan="2"><img src="docs/images/settings-kimi-dark.png" width="420" alt="Kimi settings with the API address and the key"><br><sub>API key for Kimi</sub></td>
+    <td align="center" colspan="2"><img src="docs/images/settings-api-dark.png" width="420" alt="API Providers settings for OpenRouter with Free Only, accounts and the shortened key"><br><sub>API Providers with Free Only and several accounts</sub></td>
   </tr>
 </table>
 
@@ -102,7 +102,7 @@ GitHub Actions builds each release from the tagged source, and the release notes
 
 ### Codex Pool
 
-The app has a card called **Codex Pool**. Older screenshots call it **Codex with Pool**. It needs CodexPool, an extra tool of mine that is not public. Without that tool, the Router hides the card and leaves the pool models out of the list. You can use all other services.
+The app has a card called **Codex Pool**. It needs CodexPool, an extra tool of mine that is not public. Without that tool, the Router hides the card and leaves the pool models out of the list. You can use all other services.
 
 ## Plugin mode or Third-party mode
 
@@ -117,7 +117,7 @@ The switch in the app changes the Claude Desktop profile. In Plugin mode, Claude
 
 Use Plugin mode with the plugin for daily work. Use Third-party mode if you want Claude Desktop itself to run on other models. Restart Claude Desktop after you change the mode.
 
-Use the switch at the top of the app window to change the mode. A click on the menu bar icon opens the Router as a popup. It closes when you click somewhere else or press Escape, and the Router keeps running. The window button next to the gear opens it as a separate window that stays open until you choose **Close**. With the Dock icon turned on, the Router always opens as a window. **Quit Router** stops it. The app asks first and tells you if requests are still running.
+Use the switch at the top of the app window to change the mode. A click on the menu bar icon opens the Router as a popup. It closes when you click somewhere else or press Escape, and the Router keeps running. The window button next to the gear opens it as a separate window that stays open until you choose **Close**. With the Dock icon turned on, the Router always opens as a window. **Stop and Quit** stops it. The app asks first and tells you if requests are still running.
 
 While the Router handles a request, blue lights run through the menu bar icon and a green ring pulses around the card of the service. Point at the icon or the card to see the model. Services that work at the same time light up together. The light stays on for four seconds after a request, so it does not flicker while a chat runs its tools. If a chat is working and neither of them moves, its requests do not go through the Router. In Plugin mode this is normal for Claude models. The plugin sends Ollama requests to Ollama itself, so the Ollama card lights up for a moment at the end of an answer. With **Reduce motion** turned on in macOS, the blue light and the green ring stand still.
 

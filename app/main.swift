@@ -291,10 +291,15 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         let content = dashboardView
         content.addSubview(root)
         content.addSubview(status)
+        // Sits in the bottom margin, so it takes no room from the buttons.
+        let version = Design.label(About.fullVersion, size: 9, color: .tertiaryLabelColor, digits: true)
+        version.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(version)
         window.contentView = content
         NSLayoutConstraint.activate([
             root.leadingAnchor.constraint(equalTo: content.leadingAnchor), root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             status.trailingAnchor.constraint(equalTo: usageView.trailingAnchor), status.centerYAnchor.constraint(equalTo: usageView.topAnchor, constant: 8),
+            version.centerXAnchor.constraint(equalTo: content.centerXAnchor), version.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -3),
             root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             headerRow.widthAnchor.constraint(equalTo: header.widthAnchor),
             actions.widthAnchor.constraint(equalTo: footer.widthAnchor), editing.widthAnchor.constraint(equalTo: footer.widthAnchor)

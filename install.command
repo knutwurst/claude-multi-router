@@ -10,6 +10,9 @@ version="$(<VERSION)"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION must look like 1.2.3." >&2; exit 1; }
 # The release build sets both architectures. A local build needs only its own.
 archs="${ROUTER_ARCHS:-$(uname -m)}"
+# The build number counts the commits. Without the full history, the version stands in for it.
+build="$version"
+if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == false ]]; then build="$(git rev-list --count HEAD)"; fi
 mkdir -p "$target/.build"
 build_dir="$(mktemp -d "$target/.build/install.XXXXXX")"
 staged_bundle="$build_dir/Claude Multi Router.app"
@@ -28,7 +31,7 @@ cat > "$staged_bundle/Contents/Info.plist" <<PLIST
 <key>CFBundleDisplayName</key><string>Claude Multi Router</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>$version</string>
+<key>CFBundleVersion</key><string>$build</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Knutwurst</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>

@@ -3,6 +3,11 @@ import AppKit
 /// Author, license and links. NOTICE requires the attribution.
 enum About {
     static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    /// Version with the build number, for example "1.2.0 (86)".
+    static var fullVersion: String {
+        guard let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String, build != version else { return version }
+        return "\(version) (\(build))"
+    }
     static let copyright = "Copyright © 2026 Knutwurst"
     static let repository = URL(string: "https://github.com/knutwurst/claude-multi-router")!
     static let license = URL(string: "https://github.com/knutwurst/claude-multi-router/blob/main/LICENSE")!
