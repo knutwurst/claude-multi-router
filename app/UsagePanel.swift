@@ -434,10 +434,9 @@ final class UsageOverview: NSView {
         for item in limits.prefix(y > 104 ? 1 : 2) {
             guard let label = item["label"] as? String, let total = (item["limit"] as? NSNumber)?.doubleValue, total > 0 else { continue }
             let used = Double(number(item["used"]) ?? 0)
-            // A day always ends within 24 hours, so the time is enough and leaves room for the source.
+            // A day always ends within 24 hours, so the time is enough.
             let reset = label.hasSuffix("day") ? (item["resetAt"] as? Double).map { ", resets " + Date(timeIntervalSince1970: $0).formatted(date: .omitted, time: .shortened) } ?? "" : ""
-            let source = item["counted"] as? Bool == true ? ", counted here" : ""
-            meterLine(label + reset, "\(format(Int(used))) of \(amount(total))\(source)", used / total, loadColor(used / total * 100) ?? .systemBlue, alert: used >= total * 0.9, y: y, in: content)
+            meterLine(label + reset, "\(format(Int(used))) of \(amount(total))", used / total, loadColor(used / total * 100) ?? .systemBlue, alert: used >= total * 0.9, y: y, in: content)
             y += 26
         }
     }
