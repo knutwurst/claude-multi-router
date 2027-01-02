@@ -104,7 +104,6 @@ class ApiProvider:
     contexts: dict = field(default_factory=dict)
     request_bytes: int = 0
     request_tokens: int = 0
-    request_quota: bool = False  # The account has a request limit without a published number
     max_output: int = 0
     cache_guard: bool = True
     keychain: bool = False
@@ -197,7 +196,9 @@ BUILT_IN = {
         note='Keep "Keep going on credit" off in your Vaaya account. The Router cannot check it.'),
     'kilo': _free(
         'Kilo AI Gateway', 'https://ai-gateway.kilo.ai', '/api/v1', 'kilo-auto/free', 'scalemass.fill', 'yellow',
-        auto_models=('kilo-auto/free', 'openrouter/free'), provider_tools=False, request_quota=True, free_proof='price', free_flag='isFree', affinity_header='X-KiloCode-TaskId',
+        auto_models=('kilo-auto/free', 'openrouter/free'), provider_tools=False, free_proof='price', free_flag='isFree', affinity_header='X-KiloCode-TaskId',
+        # Kilo's docs give no number. This is the rule free-model-inference-user in the public repository Kilo-Org/cloud, read on 2027-01-02.
+        limits=(Limit('requests', 300, 'hour', shared=True),),
         note='Providers of free models can store your prompts and train on them. Do not send confidential data.'),
     'tokenrouter': _free(
         'TokenRouter', 'https://api.tokenrouter.com', '/v1', 'deepseek/deepseek-v4.1-flash-1214-free', 'point.3.connected.trianglepath.dotted', 'brown',

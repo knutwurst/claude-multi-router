@@ -575,7 +575,7 @@ def _free_status(provider,c):
     last=next((x.get('requested_model') for x in c.get('activity',[]) if isinstance(x,dict) and x.get('service')==spec.label),None) if isinstance(c.get('activity'),list) else None
     model=last or c.get(provider+'_model') or spec.default_model
     free=free_use(provider,model,c);key=limit_key(provider,model,c);scope=limit_scope(provider,c);rows=ledger().snapshot(scope,key,spec.limits,now)
-    return {'free_limits':rows if free else [x for x in rows if x['source']=='reported' and not any(y.shared and y.label==x['label'] for y in spec.limits)],'free_use':free,'cooldown_until':ledger().cooldown(scope,key,now),
+    return {'free_limits':rows if free else [x for x in rows if x['source']=='reported' and not any(y.shared and y.label==x['label'] for y in spec.limits)],'free_use':free,'cooldown_until':ledger().cooldown(scope,key,now),'quota_reset':(lambda x:x and (x[0] or x[1]))(ledger().quota_reset(scope,now)) if free else None,
         'request_cap':spec.request_tokens if free else 0,'request_cap_kb':spec.request_bytes//1024 if free else 0,'context':spec.contexts.get(model) or (c.get(provider+'_context') or {}).get(model,0),
         'limit_model':model,'free_only':free_only_on(provider,c),'note':spec.note}
 def choose_model(provider,model):
@@ -1700,6 +1700,12 @@ def retry_wait(status,headers,data):
     if status==429 and not re.search(r'rate-limited upstream|overloaded|high demand|at capacity',data.decode(errors='replace'),re.I):return None
     try:return max(0,math.ceil(float((headers or {}).get('Retry-After') or 0)))
     except (ValueError,OverflowError):return 0
+def quota_message(spec,scope,now):
+    """Explains a used up hourly quota, or returns '' if none is known."""
+    reset=ledger().quota_reset(scope,now);limit=next((x for x in spec.limits if x.window=='hour'),None)
+    if not reset or not limit:return ''
+    clock=lambda x:time.strftime('%H:%M',time.localtime(x));likely,latest=reset
+    return f"{spec.label}: Your account used up its {int(limit.amount)} free requests per hour. This limit covers all free models together. Try again {'probably at '+clock(likely)+', ' if likely else ''}at the latest at {clock(latest)}, or choose a model from another service."
 class Retries:
     """Decides if and when the Router asks a service again during one request."""
     def __init__(self,delays):self.delays=delays;self.begin=time.monotonic();self.end=self.begin+RETRY_SECONDS;self.attempts=0
@@ -1918,11 +1924,11 @@ class Handler(BaseHTTPRequestHandler):
             now=time.time();end=ledger().cooldown(scope,limited,now)
             if end:
                 wait=max(1,math.ceil(end-now))
-                raise ProviderRefusal(429,error_body(json.dumps({'error':{'message':f'{spec.label} refused {model} because of a limit. Try again in {wait_text(wait)}.'}}),429),{'Retry-After':str(wait)})
+                raise ProviderRefusal(429,error_body(json.dumps({'error':{'message':quota_message(spec,scope,now) or f'{spec.label} refused {model} because of a limit. Try again in {wait_text(wait)}.'}}),429),{'Retry-After':str(wait)})
             ledger().start(scope,limited,now,free)
         res=None;settings=failover_settings(c);overloaded=False
         # With a fallback order, the next model answers at once instead.
-        retries=Retries(() if settings['enabled'] and settings['chain'] else SPARSE_DELAYS if spec.request_quota or any(x.kind=='requests' and x.window=='day' for x in spec.limits) else RETRY_DELAYS)
+        retries=Retries(() if settings['enabled'] and settings['chain'] else SPARSE_DELAYS if any(x.kind=='requests' and x.window in ('day','hour') for x in spec.limits) else RETRY_DELAYS)
         def attempt(spec):
             nonlocal overloaded
             while True:
@@ -1973,7 +1979,9 @@ class Handler(BaseHTTPRequestHandler):
                 headers={'Retry-After':str(max(1,math.ceil(end-now)))}
             body=error_body(data,status,(key,))
             if overloaded:body['error']['message']=f"{spec.label}: {model} is overloaded and did not answer after {retries.attempts} attempts. Send the message again or choose another model."
-            elif headers and str(ex.headers.get('X-Should-Retry')).lower()=='false':body['error']['message']=f"{spec.label}: {body['error']['message']}"
+            elif headers and str(ex.headers.get('X-Should-Retry')).lower()=='false':
+                if b'account_quota' in data:ledger().quota_used_up(scope,now)
+                body['error']['message']=quota_message(spec,scope,now) or f"{spec.label}: {body['error']['message']}"
             elif headers:body['error']['message']=f"{spec.label}: {body['error']['message'].rstrip('.')}. Try again in {wait_text(int(headers['Retry-After']))}."
             raise ProviderRefusal(status,body,headers) from None
         res,tap=res

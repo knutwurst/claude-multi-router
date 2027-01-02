@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 BUCKET = 1800
 KEEP = 2 * 86400
+HOUR = 3600
 MAX_COOLDOWN = 25 * 3600
 DAILY_CODES = ('free_daily_limit_exceeded', 'free_daily_limit')
 COLUMNS = {'requests': (0,), 'input_tokens': (1,), 'output_tokens': (2,), 'tokens': (1, 2)}
@@ -59,7 +60,7 @@ def _entry(data, provider, model):
     reported = entry.get('reported') if isinstance(entry.get('reported'), dict) else {}
     return {'events': [x for x in events if isinstance(x, list) and len(x) == 4 and all(_number(y) is not None for y in x)],
             'buckets': {k: v for k, v in buckets.items() if k.isdigit() and isinstance(v, list) and len(v) == 3 and all(_number(y) is not None for y in v)},
-            'reported': {k: v for k, v in reported.items() if isinstance(v, dict)}, 'cooldown': _number(entry.get('cooldown')) or 0}
+            'reported': {k: v for k, v in reported.items() if isinstance(v, dict)}, 'cooldown': _number(entry.get('cooldown')) or 0, 'quota': _number(entry.get('quota')) or 0}
 
 
 def _local(entry, limit, now, since=None):
@@ -67,7 +68,7 @@ def _local(entry, limit, now, since=None):
     if limit.window == 'minute':
         start = now - 60 if since is None else max(since, now - 60)
         return sum(x[1 + c] for x in entry['events'] if start < x[0] <= now for c in columns)
-    start, _ = _day(now, limit.zone)
+    start = now // HOUR * HOUR if limit.window == 'hour' else _day(now, limit.zone)[0]
     return sum(v[c] for k, v in entry['buckets'].items() if start <= int(k) <= now for c in columns)
 
 
@@ -119,6 +120,8 @@ class Ledger:
         values = [usage[x] if type(usage.get(x)) is int else 0 for x in ('input', 'output')]
         if any(values):
             self._count(provider, model, [0, *values], now, shared)
+            if shared and _entry(self._read(), provider, '*')['quota']:
+                self._update(provider, ('*',), lambda entry: entry.update(quota=0))
         headers = {k.lower(): v for k, v in (headers or {}).items()}
         rows = []
         for name, kind in (('requests', 'requests'), ('input-tokens', 'input_tokens'), ('output-tokens', 'output_tokens')):
@@ -163,6 +166,19 @@ class Ledger:
         end = min(next(x for x in candidates if x is not None and x > now), now + MAX_COOLDOWN)
         self._update(provider, (model,), lambda entry: entry.update(cooldown=end))
         return end
+
+    def quota_used_up(self, provider, now):
+        """Remembers the first refusal of an hourly quota. The quota is back at most one hour later."""
+        if not self.quota_reset(provider, now):
+            self._update(provider, ('*',), lambda entry: entry.update(quota=now))
+
+    def quota_reset(self, provider, now):
+        """Returns the likely and the latest reset time, or None. The likely time is the next full hour."""
+        first = _entry(self._read(), provider, '*')['quota']
+        if not first <= now < first + HOUR:
+            return None
+        likely = (first // HOUR + 1) * HOUR
+        return likely if now < likely else None, first + HOUR
 
     def cooldown(self, provider, model, now):
         end = _entry(self._read(), provider, model)['cooldown']

@@ -423,7 +423,10 @@ final class UsageOverview: NSView {
         }
         let limits = row["free_limits"] as? [[String: Any]] ?? []
         var y = 104.0
-        if let until = row["cooldown_until"] as? Double {
+        if let reset = row["quota_reset"] as? Double {
+            line("Free requests used up", "Probably until " + clock(reset), color: Design.critical, y: y, in: content)
+            y += 20
+        } else if let until = row["cooldown_until"] as? Double {
             line("Limit reached", "Paused until " + clock(until), color: Design.critical, y: y, in: content)
             y += 20
         }

@@ -233,6 +233,14 @@ class RetryTests(ProviderRequestTests):
         self.assertEqual((status, len(self.requests)), (429, 1))
         self.assertEqual(json.loads(data)['error']['message'], 'Kilo AI Gateway: Free model usage limit reached, not overloaded.')
 
+    def test_hourly_quota_names_the_reset_time_also_during_the_pause(self):
+        r.update_config(lambda c: c.update(free_only={'kilo': False}, kilo_free={'checked': time.time(), 'models': ['m']}))
+        self.answers = [(429, {'error': 'Rate limit exceeded', 'message': 'Free model usage limit reached.', 'account_quota': True}, {'X-Should-Retry': 'false'})]
+        for _ in range(2):
+            status, data = self.send('kilo')
+            self.assertEqual((status, len(self.requests)), (429, 1))
+            self.assertRegex(json.loads(data)['error']['message'], r'300 free requests per hour.* Try again probably at \d\d:00, at the latest at \d\d:\d\d')
+
     def test_services_with_a_request_limit_get_fewer_attempts(self):
         with patch.object(r, 'RETRY_DELAYS', ()):
             r.update_config(lambda c: c.update(free_only={'kilo': False, 'nvidia': False}))

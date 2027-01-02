@@ -70,6 +70,19 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(self.rows('openrouter', NOON + 65)['Requests per minute']['used'], 1)
         self.assertEqual(self.rows('openrouter', NOON + 65)['Requests per day']['used'], 2)
 
+    def test_hour_window_and_quota_reset(self):
+        for offset in (-60, 60, 1900):
+            self.ledger.start('kilo', 'm', NOON + offset)
+        self.assertEqual((self.rows('kilo', NOON + 2000)['Requests per hour']['used'], self.rows('kilo', NOON + 3700)['Requests per hour']['used']), (2, 0))
+        self.assertIsNone(self.ledger.quota_reset('kilo', NOON))
+        self.ledger.quota_used_up('kilo', NOON + 2400)
+        self.ledger.quota_used_up('kilo', NOON + 2500)
+        self.assertEqual(self.ledger.quota_reset('kilo', NOON + 2500), (NOON + 3600, NOON + 6000))
+        self.assertEqual(self.ledger.quota_reset('kilo', NOON + 3700), (None, NOON + 6000))
+        self.assertIsNone(self.ledger.quota_reset('kilo', NOON + 6000))
+        self.ledger.finish('kilo', 'm', {'input': 1, 'output': 1}, {}, NOON + 3800)
+        self.assertIsNone(self.ledger.quota_reset('kilo', NOON + 3900))
+
     def test_live_limit_replaces_the_default(self):
         self.ledger.start('openrouter', 'm', NOON)
         self.assertEqual((self.rows('openrouter')['Requests per day']['limit'], self.rows('openrouter')['Requests per day']['source']), (50, 'documented'))

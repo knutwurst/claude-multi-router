@@ -151,7 +151,7 @@ I checked these limits on 2027-01-01. Services change them, so follow the links 
 | [OpenRouter](https://openrouter.ai/docs/api/reference/limits) | 50 requests per day, or 1,000 after you buy credits, and 20 per minute |
 | [Munito AI](https://docs.munito.ai/rate-limits) | 1,000,000 tokens per day, 250,000 input tokens, 2,000 output tokens and 2.5 requests per minute, 256,000 tokens per request |
 | [Vaaya](https://vaaya.ai/free-llm-api) | 200,000 tokens per day, 30 requests per minute, 512 KB per request, 8,192 output tokens |
-| [Kilo AI Gateway](https://kilo.ai/docs/gateway/usage-and-billing) | No published numbers |
+| [Kilo AI Gateway](https://github.com/Kilo-Org/cloud/blob/main/packages/web-shared/src/lib/vercel-firewall-rules.json) | 300 requests per hour and account for all free models together. Kilo's docs give no number, I took it from their source code on 2027-01-02. |
 | NVIDIA NIM, TokenRouter | No fixed numbers in the Router |
 
 The cards show what the service reports. If it reports nothing, they show the documented limit and the use counted on this Mac. Point at a card to see the source, the largest free request and the context window of the model. A model can have a context of a million tokens while the free plan accepts a fraction of it per request.
@@ -166,7 +166,7 @@ The switch also works with free accounts. Check the terms first. On 2027-01-01, 
 
 If a model is overloaded, the Router asks again for almost three minutes, with pauses that grow from 1 to 10 seconds. That makes up to 20 attempts. A failed attempt can count as a request, so services with a request limit (Kilo, OpenRouter and OrcaRouter) get up to eight attempts with pauses of up to 40 seconds.
 
-The Router repeats a request in the same way if the connection breaks or the answer ends before its first content. If a service stays silent for 100 seconds, the Router asks once more. The chat waits during that time. Cancel the message to stop the attempts. The Router does not repeat a request after a used up limit. With a **Fallback order** in use, it switches to the next model at once.
+The Router repeats a request in the same way if the connection breaks or the answer ends before its first content. If a service stays silent for 100 seconds, the Router asks once more. The chat waits during that time. Cancel the message to stop the attempts. The Router does not repeat a request after a used up limit. For Kilo, the chat shows when the hourly limit should reset. Kilo counts requests, so shorter messages do not help. With a **Fallback order** in use, it switches to the next model at once.
 
 ### Failover
 
