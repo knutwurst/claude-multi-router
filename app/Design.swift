@@ -110,7 +110,12 @@ enum Design {
 
     static func statusIcon() -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 16), flipped: false) { rect in
+            // Gray while nothing runs. One layer, so the crossing lines do not add up.
+            let context = NSGraphicsContext.current?.cgContext
+            context?.setAlpha(0.55)
+            context?.beginTransparencyLayer(auxiliaryInfo: nil)
             drawRoutes(in: rect.insetBy(dx: 1, dy: 1.5), color: .black, accent: .black, lineWidth: 1.4, dot: 1.9)
+            context?.endTransparencyLayer()
             return true
         }
         image.isTemplate = true
@@ -127,14 +132,8 @@ enum Design {
     static func activeStatusIcon(phase: Double?, color: NSColor) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 16), flipped: false) { rect in
             let area = rect.insetBy(dx: 1, dy: 1.5), dot = 1.9
-            // The routes step back, so the blue light stands out. Blue keeps a contrast of at least 3:1 on light and dark menu bars.
-            let context = NSGraphicsContext.current?.cgContext
-            context?.saveGState()
-            context?.setAlpha(0.5)
-            context?.beginTransparencyLayer(auxiliaryInfo: nil)
+            // Full strength against the gray of the idle icon. Blue keeps a contrast of at least 3:1 on light and dark menu bars.
             drawRoutes(in: area, color: color, accent: color, lineWidth: 1.4, dot: dot)
-            context?.endTransparencyLayer()
-            context?.restoreGState()
             let start = NSPoint(x: area.minX + dot, y: area.midY)
             let ends = [area.maxY - dot, area.midY, area.minY + dot].map { NSPoint(x: area.maxX - dot, y: $0) }
             func spot(_ center: NSPoint, _ radius: CGFloat) {
