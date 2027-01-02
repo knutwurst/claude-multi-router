@@ -73,6 +73,17 @@ final class CardView: Surface {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() }
 
+    private var dot: LiveDot?
+    /// Shows a pulsing dot on the symbol while the Router waits for or receives an answer.
+    func showLive(_ models: [String]?) {
+        guard let models else { dot?.removeFromSuperview(); dot = nil; return }
+        let view = dot ?? LiveDot(center: NSPoint(x: 39, y: 34))
+        let text = "Running now" + (models.isEmpty ? "" : ": " + models.joined(separator: ", "))
+        view.toolTip = text
+        view.setAccessibilityLabel(text)
+        if dot == nil { addSubview(view); dot = view }
+    }
+
     var lifted = false {
         didSet {
             wantsLayer = true

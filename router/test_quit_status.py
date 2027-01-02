@@ -1,6 +1,7 @@
 import json
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -16,7 +17,7 @@ class QuitStatusTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         state = Path(tmp.name).resolve() / 'state'
-        item = patch.multiple(r, STATE=state, CONFIG=state / 'config.json')
+        item = patch.multiple(r, STATE=state, CONFIG=state / 'config.json', LIVE=r.live.Live())
         item.start()
         self.addCleanup(item.stop)
         self.server = r.ThreadingHTTPServer(('127.0.0.1', 0), r.Handler)
@@ -48,8 +49,14 @@ class QuitStatusTests(unittest.TestCase):
             sender.start()
             self.assertTrue(started.wait(10))
             self.assertEqual(r.quit_status()['active'], 1)
+            self.assertEqual(r.LIVE.snapshot(), {'claude': []})
             release.set()
             sender.join(10)
+        # The Router clears the request just after it sent the answer.
+        deadline = time.monotonic() + 5
+        while r.LIVE.snapshot() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(r.LIVE.snapshot(), {})
         self.assertEqual(r.quit_status()['active'], 0)
 
     def test_stopped_gateway_and_loaded_model(self):

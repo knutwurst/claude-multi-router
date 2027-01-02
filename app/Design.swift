@@ -118,6 +118,29 @@ enum Design {
         return image
     }
 
+    /// The menu bar icon while requests are running. Without a phase it stands still.
+    static func activeStatusIcon(phase: Double?, color: NSColor) -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 16), flipped: false) { rect in
+            let area = rect.insetBy(dx: 1, dy: 1.5), dot = 1.9
+            drawRoutes(in: area, color: color, accent: .systemGreen, lineWidth: 1.4, dot: dot)
+            guard let phase else { return true }
+            let start = NSPoint(x: area.minX + dot, y: area.midY)
+            let ends = [area.maxY - dot, area.midY, area.minY + dot].map { NSPoint(x: area.maxX - dot, y: $0) }
+            func light(_ center: NSPoint, _ radius: CGFloat, _ alpha: CGFloat) {
+                NSColor.systemGreen.withAlphaComponent(alpha).setFill()
+                NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)).fill()
+            }
+            // One light after the other runs to the next target, which lights up when it arrives.
+            let step = phase / 0.7, end = ends[Int(step) % ends.count], t = min(1, step.truncatingRemainder(dividingBy: 1) / 0.7)
+            let u = 1 - t, a = u * u * u, c = t * t * t
+            let point = NSPoint(x: a * start.x + 3 * u * t * area.midX + c * end.x, y: (a + 3 * u * u * t) * start.y + (3 * u * t * t + c) * end.y)
+            light(point, t < 1 ? 2.1 : 2.7, 1)
+            return true
+        }
+        image.accessibilityDescription = "Claude Multi Router, requests are running"
+        return image
+    }
+
     static func appIcon(_ side: CGFloat) -> NSImage {
         NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
             let unit = side / 128

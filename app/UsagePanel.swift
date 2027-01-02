@@ -29,6 +29,9 @@ final class UsageOverview: NSView {
     private var cards: [CardInfo] = []
     private var cardViews: [CardView] = []
     private var dragging = false
+    /// Cards with running requests and their models.
+    var live: [String: [String]] = [:] { didSet { cardViews.forEach { $0.showLive(live[$0.id]) } } }
+    func name(of card: String) -> String { cards.first { $0.id == card }?.service ?? card }
     private var waiting: String?
     private(set) var columns = 2
     private var width: Double { Design.width(columns: columns) }
@@ -135,6 +138,7 @@ final class UsageOverview: NSView {
         cardViews = visible.enumerated().map { index, info in
             let row = rows.first { $0["name"] as? String == info.service } ?? [:]
             let view = card(info, row, activity: activity, frame: slot(index))
+            view.showLive(live[info.id])
             view.onDrag = { [weak self] in self?.drag($0, $1) }
             view.contextMenu = { [weak self] in self?.contextMenu(for: info) ?? NSMenu() }
             if isEditing { view.edit(removeButton: BadgeButton(card: info.id, service: info.service, adds: false, target: self, action: #selector(toggleCard(_:)))) }

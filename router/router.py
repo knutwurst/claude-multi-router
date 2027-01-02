@@ -9,6 +9,7 @@ import credentials
 import failover
 import free_only
 import limits as rate_limits
+import live
 import ollama
 import openai_chat
 import tool_changes
@@ -1857,6 +1858,8 @@ class _UsageTap:
             if self.pending.startswith(b'data:'):self._line(self.pending)
             if not self.message_stopped:self.stream_error=True
         return b
+LIVE=live.Live()
+def show_live(handler,provider,model):LIVE.set(id(handler),{'hybrid':'pool','pool-only':'pool'}.get(provider,provider),model)
 class Handler(BaseHTTPRequestHandler):
     running=0;running_lock=threading.Lock()
     def log_message(self,*a):pass
@@ -1874,7 +1877,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b)
         else:self.wfile.write(data if isinstance(data,bytes) else json.dumps(data).encode())
     def _serve(self,provider,model,body,effort,seen):
-        settings=failover_settings(config());origin=(provider,model)
+        settings=failover_settings(config());origin=(provider,model);show_live(self,provider,model)
         if not settings['enabled']:self._deliver(provider,model,body,effort,seen);return origin
         chat=(chat_key(body),limit_scope(provider,config()));sticky=AFFINITY.get(chat,origin,time.time())
         fallbacks=failover.candidates(settings['chain'],origin)
@@ -1884,6 +1887,7 @@ class Handler(BaseHTTPRequestHandler):
         for route in routes:
             if route!=origin and not fallback_allowed(origin,route):continue
             self._switched=route if route!=origin else None
+            show_live(self,*route)
             try:self._deliver(*route,body,effort if effort in model_reasoning_efforts(*route) else None,seen,strict)
             except (ProviderRefusal,urllib.error.HTTPError,RequestTooLarge) as ex:
                 status=ex.status if isinstance(ex,ProviderRefusal) else ex.code if isinstance(ex,urllib.error.HTTPError) else 413
@@ -2045,7 +2049,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 n=int(self.headers.get('Content-Length',0))
                 if not 0<n<=4096:return self.reply(413,{})
-                record_ollama(json.loads(self.rfile.read(n)));return self.reply(200,{})
+                # Ollama answers the plugin without the Router, so the app learns about the request at its end.
+                usage=json.loads(self.rfile.read(n));record_ollama(usage);LIVE.set(id(self),'ollama',usage['model']);return self.reply(200,{})
             except ValueError:return self.reply(400,{})
         service=path.split('/')[1]
         if path in ('/all/v1/models',*(f'/{x}/v1/models' for x in API_PROVIDERS)) and self.command=='GET':
@@ -2085,7 +2090,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(requested_effort,str) or requested_effort not in allowed:
                         raise ValueError('Invalid router_effort for this model. Allowed: '+', '.join(allowed))
                 if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',actual):activity['requested_model']=actual
-                name=dict(catalog_providers())[provider]
+                name=dict(catalog_providers())[provider];show_live(self,provider,actual)
                 if provider!='claude':d=with_external_rules(d)
                 check=GUARD.before(name,actual,d) if provider not in API_PROVIDERS or API_PROVIDERS[provider].cache_guard else None
                 if provider in API_PROVIDERS:
@@ -2094,6 +2099,7 @@ class Handler(BaseHTTPRequestHandler):
                     if getattr(self,'_account',None):check=None
                     failure=False;return
             else:
+                show_live(self,service,d.get('model'))
                 if not path.startswith('/claude'):d=with_external_rules(d)
                 check=GUARD.before(name,d.get('model'),d) if service not in API_PROVIDERS or API_PROVIDERS[service].cache_guard else None
             if service in API_PROVIDERS:
@@ -2153,6 +2159,7 @@ class Handler(BaseHTTPRequestHandler):
         with self.running_lock:Handler.running+=1
         try:return self.do_GET()
         finally:
+            LIVE.clear(id(self))
             with self.running_lock:Handler.running-=1
 if __name__=='__main__':
     os.umask(0o077)
@@ -2161,6 +2168,7 @@ if __name__=='__main__':
     if sys.argv[1]=='serve':
         server=ThreadingHTTPServer(('127.0.0.1',router_port()),Handler)
         server.token=init()
+        if 'report-activity' in sys.argv[2:]:LIVE.out=sys.stdout
         try:sync_plugin_config()
         except Exception:pass
         signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))

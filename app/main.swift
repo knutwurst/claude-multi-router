@@ -33,6 +33,9 @@ final class RouterApp: NSObject, NSApplicationDelegate {
     private var applicationTerminating = false
     private let gatewayLabel = NSTextField(labelWithString: "Router is starting")
     private var server: Process?
+    private let activity = ActivityFeed()
+    private lazy var iconAnimator = StatusIconAnimator(button: statusItem.button)
+    private var modeTip = "Claude Multi Router"
     private var checkingGateway = false
     private var currentMode = -1
     private var installingPlugin = false
@@ -145,6 +148,14 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             return
         }
         server = process
+        process.arguments?.append("report-activity")
+        let reports = Pipe()
+        process.standardOutput = reports
+        reports.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil }
+            DispatchQueue.main.async { if data.isEmpty { self?.activity.reset() } else { self?.activity.receive(data) } }
+        }
         process.terminationHandler = { [weak self, weak process] _ in
             DispatchQueue.main.async {
                 guard let self, let process, !self.applicationTerminating, self.server === process else { return }
@@ -309,7 +320,13 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         statusItem.length = 24
         statusItem.button?.image = Design.statusIcon()
         statusItem.button?.title = ""
-        statusItem.button?.toolTip = "Claude Multi Router"
+        showStatusTip()
+        activity.onChange = { [weak self] cards in
+            guard let self else { return }
+            self.iconAnimator.active = !cards.isEmpty
+            self.usageView.live = cards
+            self.showStatusTip()
+        }
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusIconClicked(_:))
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -702,6 +719,11 @@ final class RouterApp: NSObject, NSApplicationDelegate {
         return trimmed.count > 240 ? String(trimmed.prefix(237)) + "…" : trimmed
     }
 
+    private func showStatusTip() {
+        let names = activity.live.keys.sorted().map { card in usageView.name(of: card) + (activity.live[card].map { $0.isEmpty ? "" : " (\($0.joined(separator: ", ")))" } ?? "") }
+        statusItem.button?.toolTip = modeTip + (names.isEmpty ? "" : "\nRunning now: " + names.joined(separator: ", "))
+    }
+
     private func refreshActiveService() {
         profileRead += 1
         let request = profileRead
@@ -710,7 +732,8 @@ final class RouterApp: NSObject, NSApplicationDelegate {
             let service = (try? result.get()) ?? "Unknown"
             self.currentMode = service == "Claude Desktop" ? 0 : (service == "All models" ? 1 : -1)
             self.showMode()
-            self.statusItem.button?.toolTip = self.currentMode == 0 ? "Claude Multi Router: Plugin mode" : self.currentMode == 1 ? "Claude Multi Router: Third-party mode" : "Claude Multi Router"
+            self.modeTip = self.currentMode == 0 ? "Claude Multi Router: Plugin mode" : self.currentMode == 1 ? "Claude Multi Router: Third-party mode" : "Claude Multi Router"
+            self.showStatusTip()
         }
     }
 

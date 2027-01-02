@@ -119,6 +119,8 @@ Use Plugin mode with the plugin for daily work. Use Third-party mode if you want
 
 Use the switch at the top of the app window to change the mode. A click on the menu bar icon opens the Router as a popup. It closes when you click somewhere else or press Escape, and the Router keeps running. The window button next to the gear opens it as a separate window that stays open until you choose **Close**. With the Dock icon turned on, the Router always opens as a window. **Quit Router** stops it. The app asks first and tells you if requests are still running.
 
+While the Router handles a request, green lights run through the menu bar icon and a green dot pulses on the card of the service. Point at the icon or the dot to see the model. If a chat is working and neither of them moves, its requests do not go through the Router. In Plugin mode this is normal for Claude models. The plugin sends Ollama requests to Ollama itself, so the Ollama card lights up for a moment at the end of an answer. With **Reduce motion** turned on in macOS, the icon and the dot turn green without moving.
+
 I tested both plugin cases with the Claude Code CLI and local test servers. I have not tested the plugin inside a running Claude Desktop in Third-party mode.
 
 ## API Providers
