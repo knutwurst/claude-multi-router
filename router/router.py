@@ -1993,7 +1993,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as ex:raise ProviderRefusal(400,dict(type='error',error=dict(type='invalid_request_error',message=str(ex)))) from None
             return provider_request(provider,model,allowed,effort,origin,key,free,spec)
         route=(provider,origin,model);switchable=spec.keychain and spec.adapter=='anthropic'
-        if switchable and route in CHAT_ONLY:spec=chat_variant(spec);switchable=False
+        if switchable and (route in CHAT_ONLY or spec.chat_effort and effort is not None):spec=chat_variant(spec);switchable=False
         build(spec)
         if spec.keychain:
             now=time.time();end=ledger().cooldown(scope,limited,now)

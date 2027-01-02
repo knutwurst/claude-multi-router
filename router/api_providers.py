@@ -108,6 +108,7 @@ class ApiProvider:
     cache_guard: bool = True
     keychain: bool = False
     replay_reasoning: bool = False
+    chat_effort: bool = False  # the Messages API of the service ignores the reasoning effort
     custom: bool = False
     manual_models: tuple = ()
     note: str = ''
@@ -191,7 +192,11 @@ BUILT_IN = {
         note='The same model costs money on a funded account. Free requests have a limit of 256,000 tokens.'),
     'vaaya': _free(
         'Vaaya', 'https://vaaya.ai', '/api/llm/v1', 'deepseek/deepseek-v4.1-flash:free', 'wind', 'red',
-        free_proof='price', request_bytes=524288, max_output=8192,
+        free_proof='price', request_bytes=524288, max_output=8192, chat_effort=True,
+        # The model list names no levels. I measured these on 2027-01-02. DeepSeek treats max like high, Gemma only thinks or not.
+        efforts={'vaaya/free': ('off', 'low', 'high'), 'deepseek/deepseek-v4.1-flash:free': ('off', 'low', 'high'),
+                 'google/gemma-4-26b-a4b-it:free': ('off', 'high'),
+                 **dict.fromkeys(('openai/gpt-oss-120b:free', 'openai/gpt-oss-20b:free'), ('low', 'medium', 'high'))},
         limits=(Limit('tokens', 200000, 'day', 'Asia/Kolkata', True), Limit('requests', 30, 'minute', shared=True)),
         note='Keep "Keep going on credit" off in your Vaaya account. The Router cannot check it.'),
     'kilo': _free(

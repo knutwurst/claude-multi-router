@@ -184,7 +184,7 @@ Keep at least one Third-party model enabled. **Ollama** controls the local Ollam
 
 ## Switch between services
 
-The effort menu shows the levels that the service lists for the selected model. Some models only offer Off and On. If a service lists no levels for a model, the menu only shows Default.
+The effort menu shows the levels that the service lists for the selected model. Some models only offer Off and On. If a service lists no levels for a model, the menu only shows Default. Vaaya lists none, so I measured the levels of its free chat models. With a level, the Router uses Vaaya's Chat Completions API, because its Messages API ignores the level.
 
 The plugin remembers the last model and reasoning effort for each service. When you switch back to a service, in the same chat or a new one, you get that choice again.
 

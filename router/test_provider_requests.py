@@ -285,14 +285,23 @@ class EffortTests(ProviderRequestTests):
             self.assertEqual(sent['function']['parameters'] if provider == 'nvidia' else sent['input_schema'], schema(cases.values()))
 
     def test_selected_level_reaches_both_adapters(self):
-        r.update_config(lambda c: c.update(vaaya_efforts={'m': ['off', 'on', 'low']}, nvidia_efforts={'m': ['off', 'on', 'low']}))
+        r.update_config(lambda c: c.update(openrouter_efforts={'m': ['off', 'on', 'low']}, nvidia_efforts={'m': ['off', 'on', 'low']}))
         for level, thinking, config, chat in (('off', 'disabled', None, 'none'), ('on', 'adaptive', None, None), ('low', 'adaptive', {'effort': 'low'}, 'low')):
             with self.subTest(level=level):
-                self.assertEqual(self.send(router_effort=level, output_config={'effort': 'medium'})[0], 200)
+                self.assertEqual(self.send('openrouter', router_effort=level, output_config={'effort': 'medium'})[0], 200)
                 sent = self.requests[-1][2]
                 self.assertEqual((sent['thinking']['type'], sent.get('output_config')), (thinking, config))
                 self.assertEqual(self.send('nvidia', router_effort=level, output_config={'effort': 'medium'})[0], 200)
                 self.assertEqual(self.requests[-1][2].get('reasoning_effort'), chat)
+
+    def test_vaaya_sends_a_level_through_chat_completions(self):
+        r.update_config(lambda c: c.update(vaaya_efforts={'m': ['off', 'low']}))
+        for level, path, sent in (('off', 'chat/completions', 'none'), ('low', 'chat/completions', 'low'), (None, 'messages', None)):
+            with self.subTest(level=level):
+                self.assertEqual(self.send(**({'router_effort': level} if level else {}))[0], 200)
+                self.assertTrue(self.requests[-1][0].endswith('/api/llm/v1/' + path), self.requests[-1][0])
+                self.assertEqual(self.requests[-1][2].get('reasoning_effort'), sent)
+        self.assertEqual(r.model_reasoning_efforts('vaaya', 'deepseek/deepseek-v4.1-flash:free'), ['off', 'low', 'high'])
 
 
 class RequestTests(ProviderRequestTests):
