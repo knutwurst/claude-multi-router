@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import type { Mode, Preferences, SavedPreferences, Thinking } from '../types'
+import type { Favorite, Mode, Preferences, SavedPreferences, Thinking } from '../types'
 
 const modeDefaults: Record<Mode, string> = { subagent: '', full: '' }
 
@@ -84,4 +84,26 @@ export async function lastChoice($: EngineInterface, service: string): Promise<{
   const saved = await $.store.get(lastKey(service)) as { model?: unknown; effort?: unknown } | undefined
   if (!saved || typeof saved.model !== 'string' || !saved.model) return undefined
   return { model: saved.model, effort: validEffort(saved.effort) }
+}
+
+// Favorites belong to all chats. Each one keeps the effort last used with it.
+const favoritesKey = 'favorites-v1'
+
+export async function readFavorites($: EngineInterface): Promise<Favorite[]> {
+  const saved = await $.store.get(favoritesKey)
+  if (!Array.isArray(saved)) return []
+  return saved.filter(row => row && typeof row.model === 'string' && row.model).map(row => favorite(row.model, validEffort(row.effort)))
+}
+
+const favorite = (model: string, effort?: Thinking): Favorite => ({ model, ...(effort ? { effort } : {}) })
+
+export async function toggleFavorite($: EngineInterface, model: string, effort?: Thinking) {
+  const rows = await readFavorites($)
+  await $.store.set(favoritesKey, rows.some(row => row.model === model) ? rows.filter(row => row.model !== model) : [...rows, favorite(model, effort)])
+}
+
+export async function updateFavorite($: EngineInterface, model: string, effort?: Thinking) {
+  const rows = await readFavorites($)
+  if (rows.some(row => row.model === model && row.effort !== effort))
+    await $.store.set(favoritesKey, rows.map(row => row.model === model ? favorite(model, effort) : row))
 }

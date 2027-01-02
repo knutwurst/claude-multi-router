@@ -1,5 +1,5 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
-import type { Mode, RouterModel, OpenMenu, ViewState } from '../types'
+import type { Favorite, Mode, RouterModel, OpenMenu, ViewState } from '../types'
 import { modelForMode, type route } from './settings'
 import { serviceOf, modelNote } from './catalog'
 import { statusDot } from './graphics'
@@ -15,6 +15,8 @@ type UIActions = {
   setModel: (model: string) => Promise<void>
   setEffort: (effort: string) => Promise<void>
   setOpenMenu: (open: OpenMenu) => Promise<void>
+  toggleFavorite: () => Promise<void>
+  setFavorite: (favorite: Favorite) => Promise<void>
 }
 
 const selectLimit = 64
@@ -23,6 +25,8 @@ const searchableFrom = 9
 const track = '#8b8d9829'
 const knobs: Record<Mode | 'never', string> = { never: '#8b8d9866', subagent: '#26805a', full: '#26805a' }
 const clear = '#00000000'
+// Readable on light and dark backgrounds, unlike a bright yellow.
+const starColor = '#c27803'
 
 export const modeLabels: Record<Mode | 'never', string> = { never: 'Off', subagent: 'Subagents', full: 'On' }
 const shortModeLabels: typeof modeLabels = { ...modeLabels, subagent: 'Sub' }
@@ -89,6 +93,25 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   const serviceMenu: Menu = { key: 'service', value: service, options: services, onSelect: pickService }
   const modelMenu: Menu = { key: 'model', value, options: models, searchable: true, onSelect: actions.setModel }
   const effortMenu: Menu = { key: 'reasoning-effort', value: effort, options: efforts, onSelect: actions.setEffort }
+  // A favorite of a hidden or removed model stays saved and returns with the model.
+  const favorites = (state.favorites ?? []).flatMap(one => {
+    const entry = entries.find(row => row.value === one.model)
+    return entry ? [{ ...one, label: one.effort ? `${entry.label} · ${effortName(one.effort)}` : entry.label }] : []
+  }).slice(0, selectLimit - 1)
+  const favoriteMenu: Menu = { key: 'favorites', title: 'Favorites', value, options: favorites.map(one => ({ value: one.model, label: one.label })),
+    onSelect: async name => {
+      const one = favorites.find(row => row.model === name)
+      if (one) await actions.setFavorite({ model: one.model, effort: one.effort })
+    } }
+  const isFavorite = !!value && !!state.favorites?.some(one => one.model === value)
+  const star = value ? <Box key="favorite-slot" flexShrink={0}>
+    <Button key="favorite" plain label={isFavorite ? 'Remove from favorites' : 'Add to favorites'} onPress={actions.toggleFavorite}>
+      <Text color={isFavorite ? starColor : 'inactive'}>{isFavorite ? '★' : '☆'}</Text>
+    </Button>
+  </Box> : null
+  // The native list shows the value as its title, so a first entry carries the name and the check mark moves into the labels.
+  const favoriteSelect = (title: string) => <Select key="favorites" value="" onSelect={favoriteMenu.onSelect}
+    options={[{ value: '', label: title }, ...favoriteMenu.options.map(one => ({ ...one, label: one.value === value ? `✓ ${one.label}` : one.label }))]} />
   const messages = [
     heldOff ? <Text key="held-off" color="warning">{HELD_OFF}</Text> : null,
     notice ? <Text key="notice" color="warning">{notice}</Text> : null
@@ -110,6 +133,8 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
           {dot}
           {field(modelMenu)}
           {field(effortMenu)}
+          {star}
+          {!favorites.length ? null : isTerminal ? field(favoriteMenu) : <Box key="favorites-slot" flexShrink={0}>{favoriteSelect('Favorites')}</Box>}
           <Box key="mode" flexDirection="row" flexShrink={0} columnGap={1}>
             {modes.map(one => (
               <Button key={`mode-${one.value}`} plain label={one.label} onPress={() => actions.setMode(one.value as Mode | 'never')}>
@@ -127,10 +152,12 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
   // pickers. Everything else is shared. Flexbox handles the widths; fitBar only picks the short labels
   // or the second row, and the names cut off with an ellipsis after that.
   const isDraft = e.requestId === draftRequest
-  const menus = [serviceMenu, modelMenu, effortMenu]
-  const titles = menus.map(menu => menu.options.find(one => one.value === menu.value)?.label ?? menu.value)
+  const menus = [serviceMenu, modelMenu, effortMenu, ...(favorites.length ? [favoriteMenu] : [])]
+  const titles = menus.map(menu => menu.title ?? menu.options.find(one => one.value === menu.value)?.label ?? menu.value)
   const fit = fitBar(titles, Object.values(modeLabels), Object.values(shortModeLabels), e.props.bodyColumns, !isDraft)
   const segmentLabels = fit.isShort ? shortModeLabels : modeLabels
+  const favoriteTitle = fit.isShort ? 'Fav' : 'Favorites'
+  favoriteMenu.title = favoriteTitle
   const picker = (menu: Menu, part: Menu['part']) =>
     pickerMenu($, e, state.openMenu, { ...menu, part, searchable: menu.options.length > searchableFrom }, actions.setOpenMenu)
   const opened = !isDraft ? -1 : menus.findIndex(menu => menu.key === state.openMenu?.key)
@@ -139,11 +166,12 @@ export function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>, stat
       <Box key="controls" flexDirection={fit.isStacked ? 'column' : 'row'} alignItems={fit.isStacked ? 'stretch' : 'center'} columnGap={1} rowGap={1}>
         <Box key="pickers" flexDirection="row" alignItems="center" columnGap={1} flexGrow={1} flexShrink={1} minWidth={0}>
           {dot}
-          {menus.map((menu, index) => (
-            <Box key={`${menu.key}-slot`} flexDirection="column" flexShrink={menu === effortMenu ? 0 : 1} minWidth={fit.floors[index]}>
-              {isDraft ? picker(menu, 'button') : <Select key={menu.key} value={menu.value} onSelect={menu.onSelect} options={menu.options} />}
+          {menus.map((menu, index) => [menu === favoriteMenu ? star : null,
+            <Box key={`${menu.key}-slot`} flexDirection="column" flexShrink={index < 2 ? 1 : 0} minWidth={fit.floors[index]}>
+              {isDraft ? picker(menu, 'button') : menu === favoriteMenu ? favoriteSelect(favoriteTitle) : <Select key={menu.key} value={menu.value} onSelect={menu.onSelect} options={menu.options} />}
             </Box>
-          ))}
+          ])}
+          {favorites.length ? null : star}
         </Box>
         <Box key="mode" flexDirection="row" alignItems="center" flexShrink={0} alignSelf={fit.isStacked ? 'flex-start' : undefined}
           borderStyle="round" borderColor={clear} backgroundColor={track} padding={0}>

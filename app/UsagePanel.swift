@@ -97,7 +97,7 @@ final class UsageOverview: NSView {
     private var ollamaBusy: String?
     private var ollamaError: String?
     var onResize: (() -> Void)?
-    private let poolServices = ["Codex with Pool", "Pool only"]
+    private let poolServices = ["Codex with Pool", "Codex Pool"]
     private var accounts: [String: Any] = [:]
     private var poolLimits: [String: Any]?
     private var poolInstalled = true
@@ -351,11 +351,7 @@ final class UsageOverview: NSView {
     }
 
     private func normalize(_ input: [[String: Any]]) -> [[String: Any]] {
-        var rows = input.map { row -> [String: Any] in
-            var value = row
-            if (value["name"] as? String) == "Codex Pool" { value["name"] = "Codex with Pool" }
-            return value
-        }
+        var rows = input
         let poolRows = rows.filter { poolServices.contains($0["name"] as? String ?? "") }
         if var pool = poolRows.first, let index = rows.firstIndex(where: { poolServices.contains($0["name"] as? String ?? "") }) {
             for row in poolRows.dropFirst() {

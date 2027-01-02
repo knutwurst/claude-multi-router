@@ -280,7 +280,7 @@ The gateway supports `POST /v1/messages`. Codex and Claude Code replies arrive i
 
 Turn off "Start on main" in CodexPool. **Codex with Pool** runs on your main Codex account. The coordinator can split a request into parallel text-only tasks for `gpt-6-luna` pool workers, at most one per enabled pool account and never more than 16. Simple requests run without workers. When it delegates, the main account handles two calls: the plan and the final answer.
 
-**Pool only** skips the main account and sends the whole request through `codex-pool`. A rotation can send the same request again through another account.
+**Codex Pool** skips the main account and sends the whole request through `codex-pool`. A rotation can send the same request again through another account.
 
 The Codex with Pool card shows the average use across the enabled workers, separately for each limit length. Codex reports percentages without absolute amounts, so every worker counts the same. The reset date is the next one in the group. The Router checks these limits every five minutes, and **Refresh** checks them at once. You need a `codex-pool` version with `status --json`.
 

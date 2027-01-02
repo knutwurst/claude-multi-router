@@ -33,12 +33,22 @@ class PluginConfigTests(unittest.TestCase):
         router.sync_plugin_config()
 
         target = self.state / 'plugin.json'
-        self.assertEqual(json.loads(target.read_text()), {
+        data = json.loads(target.read_text())
+        self.assertRegex(data.pop('catalog'), '^[0-9a-f]{16}$')
+        self.assertEqual(data, {
             'port': 19123,
             'gateway_token': 'test-token-never-print',
             'ollama': True, 'ollama_keep': 30,
         })
         self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
+    def test_catalog_value_changes_with_the_model_list(self):
+        def saved(*names):
+            router._save_all_catalog(([{'name': x, 'labelOverride': x.upper()} for x in names], {x: ['vaaya', x] for x in names}))
+            return json.loads((self.state / 'plugin.json').read_text())['catalog']
+        first = saved('a')
+        self.assertEqual(saved('a'), first)
+        self.assertNotEqual(saved('a', 'b'), first)
 
     def test_invalid_port_does_not_replace_existing_plugin_config(self):
         target = self.state / 'plugin.json'

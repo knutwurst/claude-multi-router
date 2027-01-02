@@ -16,11 +16,16 @@ export class RouterConnectionError extends Error {
   }
 }
 
-async function readSettings($: EngineInterface): Promise<{ port?: unknown; gateway_token?: unknown; ollama?: unknown; ollama_keep?: unknown; ollama_base?: unknown }> {
+async function readSettings($: EngineInterface): Promise<{ port?: unknown; gateway_token?: unknown; ollama?: unknown; ollama_keep?: unknown; ollama_base?: unknown; catalog?: unknown }> {
   const directory = await $.env.get('CLAUDE_MULTI_ROUTER_HOME')
   const home = await $.env.get('HOME')
   if (!directory && !home?.startsWith('/')) throw new Error('The user home directory is unavailable.')
   return JSON.parse(await $.fs.read((directory || home + '/Library/Application Support/Claude Multi Router') + '/plugin.json'))
+}
+
+// Changes with the model list of the Router.
+export async function catalogStamp($: EngineInterface): Promise<unknown> {
+  return (await readSettings($).catch(() => undefined))?.catalog
 }
 
 export async function ollamaEnabled($: EngineInterface): Promise<boolean> {

@@ -1,8 +1,8 @@
 import type { EngineInterface, Register } from 'claude-code'
-import { lastChoice, modelForMode, rememberChoice } from './settings'
+import { lastChoice, modelForMode, readFavorites, rememberChoice, toggleFavorite, updateFavorite } from './settings'
 import type { Preferences, RouterModel, SavedPreferences, Thinking } from '../types'
 import { serviceOf } from './catalog'
-import { getConnection, RouterConnectionError, showModel, switchLoaded } from './gateway'
+import { catalogStamp, getConnection, RouterConnectionError, showModel, switchLoaded } from './gateway'
 import { isReachable, loadCatalog } from './discovery'
 import { endChat, getChat, notice, readView, saveChat, updateView } from './runtime'
 import { modeLabels, renderUI, renderWelcome } from './ui'
@@ -19,6 +19,7 @@ let selectionVersion = 0
 let refreshedSession = ''
 let watcher: { cancel: () => void } | undefined
 const CHECK_INTERVAL = 10_000
+let knownCatalog: unknown
 
 async function commandSurface($: EngineInterface) {
   if (await $.env.get('CLAUDE_CODE_ENTRYPOINT') === 'claude-desktop') return 'desktop'
@@ -31,21 +32,32 @@ async function refresh($: EngineInterface, reason: 'session' | 'picker' = 'sessi
   if (reason === 'session' && owner === refreshedSession) return
   const version = ++refreshVersion
   if (reason === 'session') refreshedSession = owner
+  await syncFavorites($).catch(() => undefined)
   try {
+    const catalog = await catalogStamp($)
     const chat = await getChat($)
     const { models, complete, connectionIssue } = await loadCatalog($, chat.route.model || undefined)
     if (version !== refreshVersion || await $.session.id() !== owner) return
     await updateView($, state => ({ ...state, models: models.length ? models : state.models, isConnected: complete, connectionIssue }))
+    if (complete) knownCatalog = catalog
   } catch (error) {
     if (version !== refreshVersion || await $.session.id() !== owner) return
     await updateView($, current => ({ ...current, isConnected: false, connectionIssue: message(error) }))
   }
 }
 
+async function syncFavorites($: EngineInterface) {
+  const favorites = await readFavorites($)
+  if (JSON.stringify((await readView($)).favorites ?? []) !== JSON.stringify(favorites)) await updateView($, current => ({ ...current, favorites }))
+}
+
 async function checkConnection($: EngineInterface) {
+  await syncFavorites($).catch(() => undefined)
   const { owner, route, isConnected, endpoint } = await getChat($, 'cached')
   const reachable = await isReachable($, route.model)
-  if (reachable === isConnected || await $.session.id() !== owner) return
+  // A new service or model in the Router app changes the stamp, so open chats list it without a reload.
+  const isStale = reachable && await catalogStamp($) !== knownCatalog
+  if (reachable === isConnected && !isStale || await $.session.id() !== owner) return
   if (reachable) return refresh($, 'picker')
   await updateView($, current => current.endpoint !== endpoint ? current : { ...current, isConnected: false,
     connectionIssue: 'The Router is not reachable. Start the Claude Multi Router app.' })
@@ -77,6 +89,9 @@ async function persist($: EngineInterface, patch: Partial<Preferences>, owner?: 
   const saved = await saveChat($, id, patch.model ? { ...patch, fullEffort: effort && confirmed?.efforts.includes(effort) ? effort : undefined,
     enabled: patch.enabled ?? true, mode: chat.route.mode === 'subagent' ? 'subagent' : 'full' } : patch, chat)
   if (patch.model || 'fullEffort' in patch) await remember($, confirmed ? [confirmed] : chat.models, saved.preferences)
+  if ('fullEffort' in patch && !patch.model && saved.preferences.model) {
+    await updateFavorite($, saved.preferences.model, saved.preferences.fullEffort).then(() => syncFavorites($)).catch(() => undefined)
+  }
   if (selection !== undefined && id === await $.session.id()) {
     if (confirmed) await updateView($, state => state.owner !== id
       ? state : { ...state, models: state.models.some(m => m.name === confirmed.name) ? state.models.map(m => m.name === confirmed.name ? confirmed : m) : [...state.models, confirmed], connectionIssue: undefined })
@@ -260,6 +275,14 @@ export const register: Register = on => {
       setService: (service, fallback) => changeService($, service, fallback, owner),
       setModel: model => change($, { model, enabled: state.preferences.enabled }, owner),
       setEffort: effort => change($, { fullEffort: effort === 'default' ? undefined : effort as Thinking }, owner),
+      toggleFavorite: async () => {
+        const { preferences: { model, fullEffort } } = await getChat($, 'cached')
+        if (!model) return
+        try { await toggleFavorite($, model, fullEffort) }
+        catch (error) { return notice($, message(error)) }
+        await syncFavorites($)
+      },
+      setFavorite: ({ model, effort }) => change($, { model, fullEffort: effort, enabled: state.preferences.enabled }, owner),
       setOpenMenu: async openMenu => {
         if (await $.session.id() !== owner) return
         const openingModel = openMenu?.key === 'model' && (await readView($)).openMenu?.key !== 'model'

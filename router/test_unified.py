@@ -297,7 +297,7 @@ class UnifiedCatalogTests(unittest.TestCase):
         self.assertEqual(pool.call_args.kwargs, {'model': 'x-luna', 'effort': 'high'})
         hybrid.assert_not_called()
         codex.assert_not_called()
-        self.assertIn('Pool only', str(record.call_args))
+        self.assertIn('Codex Pool', str(record.call_args))
 
 
 if __name__ == '__main__':

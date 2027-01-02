@@ -9,6 +9,8 @@ export type Preferences = {
   fullEffort?: Thinking
 }
 
+export type Favorite = { model: string; effort?: Thinking }
+
 export type SavedPreferences = Omit<Preferences, 'model'> & { model: string | null }
 
 export type RouterModel = {
@@ -35,6 +37,7 @@ export type ViewState = {
   owner?: string
   preferences: SavedPreferences
   models: RouterModel[]
+  favorites?: Favorite[]
   connectionIssue?: string
   isConnected?: boolean
   routingWarning?: { turnId: string; model: string; worker: boolean }

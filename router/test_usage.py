@@ -109,5 +109,11 @@ class UsageTests(unittest.TestCase):
     urlopen.assert_not_called()
     names={x['name'] for x in data['services']}
     self.assertTrue({'Claude Pro','Claude Code','Codex','Codex with Pool','Codex Pool','DeepSeek'}.issubset(names))
+ def test_usage_of_pool_only_moves_to_codex_pool(self):
+    r.update_config(lambda c:c.update(usage={'Pool only':{'requests':3,'input':10,'output':2},'Codex Pool':{'requests':1}}))
+    r._record_usage('Codex Pool')
+    usage=r.config()['usage']
+    self.assertNotIn('Pool only',usage)
+    self.assertEqual((usage['Codex Pool']['requests'],usage['Codex Pool']['input']),(5,10))
 
 if __name__=='__main__':unittest.main()

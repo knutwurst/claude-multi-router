@@ -4,6 +4,8 @@ import type { OpenMenu } from '../types'
 export type Menu = {
   key: string
   label?: string
+  /** Shown on the button instead of the selected option. */
+  title?: string
   part?: 'button' | 'list'
   value: string
   options: { value: string; label: string; note?: string }[]
@@ -28,7 +30,7 @@ export function pickerMenu($: EngineInterface, e: RenderInput<'AbovePrompt' | 'P
   const { Box, Button, Input, Text } = $.ui.resolve(e)
   const { key, label, value, onSelect } = menu
   const selectedLabel = menu.options.find(one => one.value === value)?.label ?? value
-  const title = [label, selectedLabel].filter(Boolean).join(': ')
+  const title = menu.title ?? [label, selectedLabel].filter(Boolean).join(': ')
   const isOpen = open?.key === key
   const query = isOpen ? open.query ?? '' : ''
   const choices = menu.options.filter(one => one.value)

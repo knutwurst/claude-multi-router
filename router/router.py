@@ -164,6 +164,8 @@ def sync_plugin_config():
     port=(c.get('settings') or {}).get('port',PORT)
     if type(port) is not int or not 1<=port<=65535:raise ValueError('Invalid router port')
     data={'port':port,'gateway_token':c['gateway_token'],'ollama':'ollama' not in visibility(c)['hidden_providers'],'ollama_keep':ollama.keep_minutes(c.get('ollama_keep'))}
+    # The plugin reads this file often and loads the model list again when this value changes.
+    data['catalog']=hashlib.sha256(json.dumps([c.get('all_models'),c.get('all_labels')],sort_keys=True).encode()).hexdigest()[:16]
     if endpoint:=provider_paths(c).get('ollama_endpoint'):data['ollama_base']=paths.origin(endpoint,local=True)
     dump(safe(STATE/'plugin.json'),data)
 def quit_status():
@@ -200,13 +202,18 @@ def config():
 def update_config(change):
     _config_transaction(change)
 def api_labels():return tuple(spec.label for spec in API_PROVIDERS.values())
-def service_names():return ('Claude Pro','Codex','Codex with Pool','Pool only',*api_labels(),'Codex Pool','Claude Code','Ollama')
+def service_names():return ('Claude Pro','Codex','Codex with Pool',*api_labels(),'Codex Pool','Claude Code','Ollama')
 def _empty_usage():
     return {'requests':0,'errors':0,'input':None,'output':None,'measured':0,'quota':None,'limits':[],'cached':0,'cache_input':0,'cache_misses':0}
 def _usage_services(c):
     stats=c.get('usage')
     if not isinstance(stats,dict):stats={}
     names=service_names()
+    # Codex Pool was called "Pool only" before.
+    if isinstance(old:=stats.get('Pool only'),dict):
+        pool=stats.get('Codex Pool');pool=pool if isinstance(pool,dict) else {}
+        merged={k:(pool.get(k) or 0)+(old.get(k) or 0) if type(pool.get(k)) is int or type(old.get(k)) is int else None for k in ('requests','errors','input','output','measured','cached','cache_input','cache_misses')}
+        stats={**stats,'Codex Pool':{**pool,**merged}}
     rows=[]
     for name in names:
         old=stats.get(name,{})
@@ -223,7 +230,7 @@ def _record_usage(name,error=False,usage=None,limits=None,activity=None):
         clean_activity={}
         for key in ('service','requested_model','actual_model'):
             value=activity.get(key)
-            if key=='service' and value in ('Claude Code','Codex','Codex with Pool','Pool only','Ollama',*api_labels()):clean_activity[key]=value
+            if key=='service' and value in ('Claude Code','Codex','Codex with Pool','Codex Pool','Ollama',*api_labels()):clean_activity[key]=value
             elif key!='service' and isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}',value):clean_activity[key]=value
         for key in ('workers_started','workers_completed','duration_ms','timestamp','input','output','cached'):
             if type(activity.get(key)) is int and activity[key]>=0:clean_activity[key]=activity[key]
@@ -712,7 +719,7 @@ def remove_provider_account(provider,account):
         trusted=(c.get('unfunded') or {}).get(provider)
         if trusted:c['unfunded'][provider]=[x for x in trusted if x!=account]
         if not provider_accounts(provider,c):_forget_models(c,provider)
-    update_config(change);credentials.delete(_key_name(provider,removed[0]));ledger().forget(provider+'/'+account)
+    update_config(change);sync_plugin_config();credentials.delete(_key_name(provider,removed[0]));ledger().forget(provider+'/'+account)
     return {'removed':account}
 def remove_key(provider):
     if provider not in API_PROVIDERS or API_PROVIDERS[provider].keychain:raise ValueError('Remove the accounts of this service instead.')
@@ -721,7 +728,7 @@ def remove_key(provider):
         rows=(c.get('provider_accounts') or {}).get(provider) or {};rows.pop('main_title',None)
         if not rows.get('items'):_forget_models(c,provider)
         elif rows.get('selected') not in [x['id'] for x in rows['items']]:rows['selected']=rows['items'][0]['id']
-    update_config(change);ledger().forget(provider)
+    update_config(change);sync_plugin_config();ledger().forget(provider)
     return {'removed':provider}
 def _drop_routes(c,provider):
     if not isinstance(c.get('all_routes'),dict):return
@@ -881,7 +888,7 @@ def switch(mode,api_model=None):
         if mode in API_PROVIDERS:update_config(lambda c:c.update({mode+'_model':previous_model}))
         raise
     if folder!=STATE/'original':shutil.rmtree(folder,ignore_errors=True)
-def catalog_providers():return (*((provider,spec.label) for provider,spec in API_PROVIDERS.items()),('codex','Codex'),('pool','Codex with Pool'),('pool-only','Pool only'),('claude','Claude Code'))
+def catalog_providers():return (*((provider,spec.label) for provider,spec in API_PROVIDERS.items()),('codex','Codex'),('pool','Codex with Pool'),('pool-only','Codex Pool'),('claude','Claude Code'))
 def route_providers():return tuple(provider for provider,_ in catalog_providers())
 def visibility(c=None):
     stored=(config() if c is None else c).get('visibility')
@@ -1004,6 +1011,7 @@ def tier_catalog(models,routes):
 def _save_all_catalog(catalog):
     models,routes=catalog
     update_config(lambda c:c.update(all_models=[x['name'] for x in models],all_routes=routes,all_labels={x['name']:x['labelOverride'] for x in models}))
+    sync_plugin_config()
 def _refresh_api_models():
     for provider in API_PROVIDERS:
         if not has_key(provider):continue
@@ -2152,7 +2160,7 @@ class Handler(BaseHTTPRequestHandler):
                 for key in ('workers_started','workers_completed'):
                     activity[key]=meter.get(key,0)
                 activity.update(error=bool(failure),duration_ms=max(0,int((time.monotonic()-started)*1000)),timestamp=int(time.time()))
-                activity['service']='Codex with Pool' if name=='Codex Pool' else name
+                activity['service']=name
                 _record_usage(name,error=failure,usage=observed,limits=limits,activity=activity)
             except Exception:pass
     def do_POST(self):

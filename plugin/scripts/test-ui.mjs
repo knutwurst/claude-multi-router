@@ -27,11 +27,11 @@ try {
     { name: 'pool', displayName: 'Codex with Pool · example-long', efforts: ['low', 'high'] },
     { name: 'plain', displayName: 'DeepSeek · deepseek-v4-pro', efforts: [] },
     { name: 'flash', displayName: 'DeepSeek · deepseek-flash', efforts: [] },
-    { name: 'only-other', displayName: 'Pool only · other', efforts: [] },
-    { name: 'only', displayName: 'Pool only · example-long', efforts: ['low'] },
+    { name: 'only-other', displayName: 'Codex Pool · other', efforts: [] },
+    { name: 'only', displayName: 'Codex Pool · example-long', efforts: ['low'] },
   ]
   const calls = []
-  const actions = Object.fromEntries(['setMode', 'setService', 'setModel', 'setEffort', 'setOpenMenu'].map(name => [name, async (...values) => { calls.push([name, ...values]) }]))
+  const actions = Object.fromEntries(['setMode', 'setService', 'setModel', 'setEffort', 'setOpenMenu', 'toggleFavorite', 'setFavorite'].map(name => [name, async (...values) => { calls.push([name, ...values]) }]))
   const render = (preferences, extra = {}, surface = 'desktop', bodyColumns = 84) => renderUI($, { surface, component: 'AbovePrompt', props: { bodyColumns, maxRows: 20 } },
     { preferences, route: route(preferences), models, notice: '', endpoint: '', ...extra }, actions)
   const flat = node => typeof node === 'object' ? [node, ...node.children.flatMap(flat)] : []
@@ -54,7 +54,7 @@ try {
     assert.equal(tree.children.length, 1, 'the bar has no extra rows')
     assert.deepEqual(named(tree, 'Select').map(node => node.props.key), isDraft ? [] : keys, 'only a running chat draws Select')
     assert.ok(named(tree, 'Button').every(node => named(node, 'Svg').length === 0), 'the app drops pictures inside buttons before the first message')
-    assert.deepEqual(named(tree, 'Button').map(node => node.props.key), [...isDraft ? keys : [], 'mode-never', 'mode-subagent', 'mode-full'])
+    assert.deepEqual(named(tree, 'Button').map(node => node.props.key), [...isDraft ? keys : [], ...state.model ? ['favorite'] : [], 'mode-never', 'mode-subagent', 'mode-full'])
     assert.deepEqual(named(tree, 'Button').slice(-3).map(node => node.props.label), ['Off', 'Subagents', 'On'], 'mode buttons keep their full accessible names')
     for (const key of ['service', 'model']) assert.equal(slot(tree, `${key}-slot`).props.flexShrink, 1, `${key} may shrink`)
     assert.equal(slot(tree, 'mode').props.flexShrink, 0, 'the switch never shrinks')
@@ -63,10 +63,10 @@ try {
   assert.deepEqual(selects.map(node => node.props.value), ['Codex with Pool', 'pool', 'high'])
   assert.deepEqual(selects[1].props.options.map(one => one.label), ['example-long'])
   assert.equal(render(base, { openMenu: { key: 'model' } }).children.length, 1, 'a running chat opens the native list')
-  await selects[0].props.onSelect('Pool only')
+  await selects[0].props.onSelect('Codex Pool')
   await selects[1].props.onSelect('plain')
   await selects[2].props.onSelect('low')
-  assert.deepEqual(calls.splice(0), [['setService', 'Pool only', 'only'], ['setModel', 'plain'], ['setEffort', 'low']])
+  assert.deepEqual(calls.splice(0), [['setService', 'Codex Pool', 'only'], ['setModel', 'plain'], ['setEffort', 'low']])
   assert.deepEqual(['service', 'model', 'reasoning-effort'].map(key => button(draftAt(base), key).props.label), ['Codex with Pool', 'example-long', 'High'])
   assert.equal(button(draftAt(unset), 'model').props.label, 'Select a model')
   const wide = render(base, {}, 'desktop', 84), middle = render(base, {}, 'desktop', 54), narrow = render(base, {}, 'desktop', 30)
@@ -84,17 +84,35 @@ try {
     assert.ok(!named(tree.children[0], 'Button').some(node => node.props.key.includes('-option-')), 'an open list never widens the row')
   }
   const options = (state, key) => named(open(state, key).children[1], 'Button').map(node => node.props.label.slice(2))
-  assert.deepEqual(options(base, 'service'), ['Codex with Pool', 'DeepSeek', 'Pool only'])
+  assert.deepEqual(options(base, 'service'), ['Codex with Pool', 'DeepSeek', 'Codex Pool'])
   assert.deepEqual(options({ ...base, model: 'plain' }, 'model'), ['deepseek-v4-pro', 'deepseek-flash'])
   assert.ok(!button(open(unset, 'model'), 'model-option-'), 'the placeholder is no choice')
   const run = async (tree, key) => { calls.length = 0; await press(tree, key); return calls.splice(0) }
   assert.deepEqual(await run(draftAt(unset), 'model'), [['setOpenMenu', { key: 'model' }]])
   assert.deepEqual(await run(open(base, 'model'), 'model'), [['setOpenMenu', null]])
   assert.deepEqual(await run(open(unset, 'model'), 'model-option-pool'), [['setOpenMenu', null], ['setModel', 'pool']])
-  assert.deepEqual(await run(open(base, 'service'), 'service-option-Pool only'), [['setOpenMenu', null], ['setService', 'Pool only', 'only']], 'a service change keeps the model name')
+  assert.deepEqual(await run(open(base, 'service'), 'service-option-Codex Pool'), [['setOpenMenu', null], ['setService', 'Codex Pool', 'only']], 'a service change keeps the model name')
   assert.deepEqual(await run(open(base, 'service'), 'service-option-Codex with Pool'), [['setOpenMenu', null]])
   assert.deepEqual(await run(open(base, 'reasoning-effort'), 'reasoning-effort-option-low'), [['setOpenMenu', null], ['setEffort', 'low']])
   for (const mode of ['never', 'subagent', 'full']) assert.deepEqual(await run(render(base), `mode-${mode}`), [['setMode', mode]])
+
+  const favorites = [{ model: 'plain' }, { model: 'pool', effort: 'high' }, { model: 'gone' }]
+  for (const surface of ['desktop', 'terminal']) {
+    assert.equal(button(render(base, {}, surface), 'favorite').props.label, 'Add to favorites')
+    assert.equal(button(render(base, { favorites }, surface), 'favorite').props.label, 'Remove from favorites')
+  }
+  const stars = named(render(base, { favorites }), 'Select').at(-1)
+  assert.deepEqual([stars.props.key, stars.props.value, stars.props.options.map(one => one.label)],
+    ['favorites', '', ['Favorites', 'DeepSeek · deepseek-v4-pro', '✓ Codex with Pool · example-long · High']], 'a missing model is not offered')
+  assert.ok(!named(render(base, { favorites: [{ model: 'gone' }] }), 'Select').some(node => node.props.key === 'favorites'), 'no empty menu')
+  calls.length = 0
+  await stars.props.onSelect('')
+  await stars.props.onSelect('pool')
+  assert.deepEqual(calls.splice(0), [['setFavorite', { model: 'pool', effort: 'high' }]])
+  assert.deepEqual(await run(draftAt(base, 84, { favorites, openMenu: { key: 'favorites' } }), 'favorites-option-plain'), [['setOpenMenu', null], ['setFavorite', { model: 'plain', effort: undefined }]])
+  assert.deepEqual(await run(render(base, { favorites, openMenu: { key: 'favorites' } }, 'terminal'), 'favorites-option-plain'), [['setOpenMenu', null], ['setFavorite', { model: 'plain', effort: undefined }]])
+  assert.deepEqual(await run(render(base), 'favorite'), [['toggleFavorite']])
+  for (const columns of [30, 45, 60, 84, 140]) assert.equal(named(render(base, { favorites }, 'desktop', columns), 'Select').length, 4)
 
   const dot = extra => named(render(base, extra), 'Svg')[0].props.alt
   assert.equal(dot({}), 'Checking the Router')
@@ -132,9 +150,12 @@ export const update = async (_, one, change) => { states.set(one, change(await r
   ]
   const stored = new Map()
   let session = 'one'
+  let catalog = 'first'
+  let tick
   let transcript = []
   const host = { ui: { ...$.ui, invalidate: () => {} }, env: { get: async name => name === 'HOME' ? '/fixture' : undefined },
-    fs: { read: async () => JSON.stringify({ port: 17843, gateway_token: 'test', ollama: false }) },
+    fs: { read: async () => JSON.stringify({ port: 17843, gateway_token: 'test', ollama: false, catalog }) },
+    command: { register: async () => {} }, clock: { every: (_, run) => { tick = run; return { cancel: () => {} } } },
     store: { get: async key => stored.get(key), set: async (key, value) => { stored.set(key, structuredClone(value)) } },
     session: { id: async () => session, messages: async () => { if (!transcript) throw new Error('No session is bound.'); return transcript } },
     http: { fetch: async url => ({ ok: true, status: 200, headers: {}, text: url.endsWith('/health') ? 'OK' : JSON.stringify({ data: list }) }) } }
@@ -174,6 +195,42 @@ export const update = async (_, one, change) => { states.set(one, change(await r
   await pick('service', 'Kimi')
   assert.deepEqual((await chosen())[1], 'kimi-pro', 'a damaged entry is ignored')
   console.log('Service memory tests passed')
+
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+  const services = async () => named(await bar(), 'Select')[0].props.options.map(one => one.value)
+  session = 'favorites'
+  await fire('session.start')
+  list.push({ id: 'vaaya', display_name: 'Vaaya · free' })
+  tick()
+  await settle()
+  assert.ok(!(await services()).includes('Vaaya'), 'an unchanged stamp loads nothing')
+  catalog = 'second'
+  tick()
+  await settle()
+  assert.ok((await services()).includes('Vaaya'), 'a new service appears in an open chat')
+  const star = async () => button(await bar(), 'favorite').props.onPress()
+  const favoriteLabels = async () => named(await bar(), 'Select').find(node => node.props.key === 'favorites')?.props.options.slice(1).map(one => one.label)
+  await pick('model', 'kimi-pro')
+  await star()
+  await pick('service', 'Codex with Pool')
+  await pick('model', 'astra')
+  await pick('reasoning-effort', 'low')
+  await star()
+  await pick('reasoning-effort', 'medium')
+  assert.deepEqual(await favoriteLabels(), ['Kimi · kimi-k3.1-pro', '✓ Codex with Pool · gpt-6.3-astra · Medium'], 'a favorite follows the last effort')
+  await pick('favorites', 'kimi-pro')
+  assert.deepEqual((await chosen()).slice(0, 3), ['Kimi', 'kimi-pro', 'default'])
+  await pick('favorites', 'astra')
+  assert.deepEqual((await chosen()).slice(0, 3), ['Codex with Pool', 'astra', 'medium'])
+  session = 'favorites-two'
+  await fire('classic.SessionStart')
+  assert.equal((await favoriteLabels()).length, 2, 'all chats share the favorites')
+  await pick('favorites', 'astra')
+  await star()
+  await pick('favorites', 'kimi-pro')
+  await star()
+  assert.equal(await favoriteLabels(), undefined)
+  console.log('Favorites and catalog tests passed')
 
   const mode = async value => { await named(await bar(), 'Button').find(node => node.props.key === `mode-${value}`).props.onPress() }
   const setting = async id => {
