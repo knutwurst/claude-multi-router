@@ -73,16 +73,19 @@ final class CardView: Surface {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() }
 
-    private var dot: LiveDot?
-    /// Shows a pulsing dot on the symbol while the Router waits for or receives an answer.
+    private var ring: LiveRing?
+    /// Shows a pulsing ring while the Router waits for or receives an answer.
     func showLive(_ models: [String]?) {
-        guard let models else { dot?.removeFromSuperview(); dot = nil; return }
-        let view = dot ?? LiveDot(center: NSPoint(x: 39, y: 34))
+        guard let models else { ring?.removeFromSuperview(); ring = nil; toolTip = details; return }
         let text = "Running now" + (models.isEmpty ? "" : ": " + models.joined(separator: ", "))
-        view.toolTip = text
-        view.setAccessibilityLabel(text)
-        if dot == nil { addSubview(view); dot = view }
+        toolTip = [text, details].compactMap { $0 }.joined(separator: "\n\n")
+        guard ring == nil else { return }
+        let view = LiveRing(frame: bounds)
+        addSubview(view)
+        ring = view
     }
+    /// The tooltip without the running request.
+    var details: String? { didSet { toolTip = details } }
 
     var lifted = false {
         didSet {

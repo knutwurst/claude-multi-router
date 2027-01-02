@@ -118,23 +118,36 @@ enum Design {
         return image
     }
 
+    /// Green for running requests. The standard green has too little contrast on white (2.2:1, 3:1 is the minimum for symbols).
+    static let live = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .systemGreen : NSColor(srgbRed: 0.14, green: 0.54, blue: 0.24, alpha: 1)
+    }
+
     /// The menu bar icon while requests are running. Without a phase it stands still.
     static func activeStatusIcon(phase: Double?, color: NSColor) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 16), flipped: false) { rect in
             let area = rect.insetBy(dx: 1, dy: 1.5), dot = 1.9
-            drawRoutes(in: area, color: color, accent: .systemGreen, lineWidth: 1.4, dot: dot)
-            guard let phase else { return true }
+            // The routes step back, so the blue light stands out. Blue keeps a contrast of at least 3:1 on light and dark menu bars.
+            let context = NSGraphicsContext.current?.cgContext
+            context?.saveGState()
+            context?.setAlpha(0.5)
+            context?.beginTransparencyLayer(auxiliaryInfo: nil)
+            drawRoutes(in: area, color: color, accent: color, lineWidth: 1.4, dot: dot)
+            context?.endTransparencyLayer()
+            context?.restoreGState()
             let start = NSPoint(x: area.minX + dot, y: area.midY)
             let ends = [area.maxY - dot, area.midY, area.minY + dot].map { NSPoint(x: area.maxX - dot, y: $0) }
-            func light(_ center: NSPoint, _ radius: CGFloat, _ alpha: CGFloat) {
-                NSColor.systemGreen.withAlphaComponent(alpha).setFill()
+            func spot(_ center: NSPoint, _ radius: CGFloat) {
+                NSColor.systemBlue.setFill()
                 NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)).fill()
             }
+            spot(start, dot * 1.25)
+            guard let phase else { return true }
             // One light after the other runs to the next target, which lights up when it arrives.
             let step = phase / 0.7, end = ends[Int(step) % ends.count], t = min(1, step.truncatingRemainder(dividingBy: 1) / 0.7)
             let u = 1 - t, a = u * u * u, c = t * t * t
             let point = NSPoint(x: a * start.x + 3 * u * t * area.midX + c * end.x, y: (a + 3 * u * u * t) * start.y + (3 * u * t * t + c) * end.y)
-            light(point, t < 1 ? 2.1 : 2.7, 1)
+            spot(point, t < 1 ? 2.1 : 2.7)
             return true
         }
         image.accessibilityDescription = "Claude Multi Router, requests are running"

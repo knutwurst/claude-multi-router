@@ -43,7 +43,7 @@ final class ActivityFeed {
     }
 }
 
-/// Lets green lights travel along the routes of the menu bar icon while requests are running.
+/// Lets blue lights travel along the routes of the menu bar icon while requests are running.
 final class StatusIconAnimator {
     private weak var button: NSStatusBarButton?
     private var timer: Timer?
@@ -75,51 +75,51 @@ final class StatusIconAnimator {
     }
 }
 
-/// A green dot with an expanding ring. It marks the card of a service that is answering right now.
-final class LiveDot: NSView {
-    private static let period = 1.4
-    private let ring = CALayer(), dot = CALayer()
+/// A soft green ring that breathes along the edge of a card while its service is answering.
+/// The glow goes inwards, because the scroll view cuts off everything outside the outer cards.
+final class LiveRing: NSView {
+    private static let period = 1.2, depth = 9
+    private let glow = CALayer()
 
-    init(center: NSPoint) {
-        super.init(frame: NSRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10))
+    override init(frame: NSRect) {
+        super.init(frame: frame)
         wantsLayer = true
-        layer?.masksToBounds = false
-        for part in [ring, dot] {
-            part.frame = bounds
-            part.cornerRadius = 5
-            layer?.addSublayer(part)
+        glow.frame = bounds
+        layer?.addSublayer(glow)
+        for step in 0..<Self.depth {
+            let line = CALayer(), inset = step == 0 ? 0 : Double(step) + 1
+            line.frame = bounds.insetBy(dx: inset, dy: inset)
+            line.cornerRadius = max(2, 10 - inset)
+            line.borderWidth = step == 0 ? 2 : 1
+            line.opacity = step == 0 ? 1 : Float(0.5 * pow(1 - Double(step) / Double(Self.depth), 1.6))
+            glow.addSublayer(line)
         }
-        dot.borderWidth = 1.5
-        setAccessibilityElement(true)
-        setAccessibilityRole(.image)
     }
     required init?(coder: NSCoder) { nil }
+
+    // Clicks and drags belong to the card below.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            ring.backgroundColor = NSColor.systemGreen.cgColor
-            dot.backgroundColor = NSColor.systemGreen.cgColor
-            dot.borderColor = NSColor.controlBackgroundColor.cgColor
+            glow.sublayers?.forEach { $0.borderColor = Design.live.cgColor }
         }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        ring.removeAllAnimations()
-        ring.opacity = 0
+        glow.removeAllAnimations()
         guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        let scale = CABasicAnimation(keyPath: "transform.scale"), fade = CABasicAnimation(keyPath: "opacity")
-        (scale.fromValue, scale.toValue) = (0.8, 2.2)
-        (fade.fromValue, fade.toValue) = (0.7, 0)
-        let pulse = CAAnimationGroup()
-        pulse.animations = [scale, fade]
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        (pulse.fromValue, pulse.toValue) = (1, 0.3)
         pulse.duration = Self.period
+        pulse.autoreverses = true
         pulse.repeatCount = .infinity
         pulse.isRemovedOnCompletion = false
-        pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         // The cards are rebuilt every few seconds. A common clock keeps the pulse even.
-        pulse.beginTime = (CACurrentMediaTime() / Self.period).rounded(.down) * Self.period
-        ring.add(pulse, forKey: "pulse")
+        pulse.beginTime = (CACurrentMediaTime() / (Self.period * 2)).rounded(.down) * Self.period * 2
+        glow.add(pulse, forKey: "pulse")
     }
 }

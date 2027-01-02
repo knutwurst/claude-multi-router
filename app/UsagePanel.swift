@@ -416,7 +416,7 @@ final class UsageOverview: NSView {
         let events = activity.filter { names.contains($0["service"] as? String ?? "") }
         lastRequest(events, kind: info.kind, in: content)
         let tips = [info.free ? freeTip(row) : nil, events.isEmpty ? nil : history(events, name: name)].compactMap { $0 }
-        if !tips.isEmpty { result.toolTip = tips.joined(separator: "\n\n") }
+        if !tips.isEmpty { result.details = tips.joined(separator: "\n\n") }
         return result
     }
 
